@@ -1,0 +1,26 @@
+package planner
+
+import (
+	"testing"
+
+	"github.com/stray4x/gabe-owners-db/internal/catalog"
+	"github.com/stray4x/gabe-owners-db/internal/query/analyzer"
+	"github.com/stray4x/gabe-owners-db/internal/query/executor"
+	"github.com/stray4x/gabe-owners-db/internal/types"
+)
+
+func TestPlanSelect(t *testing.T) {
+	table := &catalog.Table{Name: "t", Columns: []catalog.Column{{Name: "a", Type: types.Int}}}
+	st := &analyzer.Select{Table: table, Output: []analyzer.Output{
+		{Name: "a", Expr: &analyzer.ColumnExpr{Index: 0, Name: "a", T: types.Int}},
+	}}
+	plan := PlanSelect(st, nil)
+	project, ok := plan.(*executor.Project)
+	if !ok {
+		t.Fatalf("plan is %T, want *executor.Project", plan)
+	}
+	scan, ok := project.Child.(*executor.SeqScan)
+	if !ok || scan.Table != table || len(project.Exprs) != 1 {
+		t.Errorf("plan = Project{%T, %d exprs}, want Project over SeqScan of t", project.Child, len(project.Exprs))
+	}
+}

@@ -2,9 +2,12 @@ package vfs
 
 import (
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 // Permissions as in PostgreSQL: only the owner of the data directory can read the files.
@@ -86,6 +89,33 @@ func (o *osFS) MkdirAll(name string) error {
 	}
 	return os.MkdirAll(p, dirMode)
 }
+
+func (o *osFS) Lock(name string) (io.Closer, error) {
+	p, err := o.path("lock", name)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(p, os.O_RDWR|os.O_CREATE, fileMode)
+	if err != nil {
+		return nil, err
+	}
+	// flock locks are held by an open file, so another process, or another Lock here, cannot take it.
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, fmt.Errorf("%s: %w", name, ErrLocked)
+		}
+		return nil, &fs.PathError{Op: "lock", Path: name, Err: err}
+	}
+	return osLock{f}, nil
+}
+
+// osLock releases the lock by closing the file that holds it.
+type osLock struct {
+	f *os.File
+}
+
+func (l osLock) Close() error { return l.f.Close() }
 
 // osFile wraps *os.File, which already has every File method except Size.
 type osFile struct {

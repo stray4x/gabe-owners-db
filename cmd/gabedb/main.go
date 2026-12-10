@@ -9,6 +9,8 @@ import (
 	"os"
 
 	"github.com/stray4x/gabe-owners-db/internal/catalog"
+	"github.com/stray4x/gabe-owners-db/internal/engine"
+	"github.com/stray4x/gabe-owners-db/internal/repl"
 	"github.com/stray4x/gabe-owners-db/internal/storage/vfs"
 )
 
@@ -22,11 +24,11 @@ Commands:
 `
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
 // run executes args and returns the exit code: 0 ok, 1 command failed, 2 bad usage.
-func run(args []string, stdout, stderr io.Writer) int {
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
 		return 2
@@ -43,7 +45,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "Created a new database in %s\n", args[1])
 		return 0
-	case "repl", "serve":
+	case "repl":
+		if len(args) != 2 {
+			fmt.Fprintf(stderr, "gabedb repl: expected one argument, the data directory\n\n%s", usage)
+			return 2
+		}
+		if err := replDB(args[1], stdin, stdout, stderr); err != nil {
+			fmt.Fprintf(stderr, "gabedb repl: %v\n", err)
+			return 1
+		}
+		return 0
+	case "serve":
 		fmt.Fprintf(stderr, "gabedb %s: not implemented yet\n", args[0])
 		return 1
 	case "help", "-h", "--help":
@@ -72,4 +84,23 @@ func initDB(dir string) error {
 		return err
 	}
 	return catalog.Init(vfs.NewOS(dir))
+}
+
+// replDB opens the database in dir and runs the shell on it; prompts appear only when stdin is a terminal.
+func replDB(dir string, stdin io.Reader, stdout, stderr io.Writer) error {
+	db, err := engine.Open(vfs.NewOS(dir))
+	if err != nil {
+		return err
+	}
+	return errors.Join(repl.Run(db, stdin, stdout, stderr, isTerminal(stdin)), db.Close())
+}
+
+// isTerminal reports whether r is a character device, such as the terminal the user types in.
+func isTerminal(r io.Reader) bool {
+	f, ok := r.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := f.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }

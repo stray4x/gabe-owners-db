@@ -2,6 +2,7 @@ package vfs
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"path"
@@ -20,9 +21,10 @@ var (
 
 // memFS keeps files in memory for tests; Sync does nothing since nothing is on disk.
 type memFS struct {
-	mu    sync.Mutex
-	files map[string]*memData
-	dirs  map[string]bool
+	mu     sync.Mutex
+	files  map[string]*memData
+	dirs   map[string]bool
+	locked map[string]bool
 }
 
 // memData is a file's content, shared by all its open handles as with real files.
@@ -34,8 +36,9 @@ type memData struct {
 // NewMem returns an empty in-memory FS.
 func NewMem() FS {
 	return &memFS{
-		files: make(map[string]*memData),
-		dirs:  map[string]bool{".": true},
+		files:  make(map[string]*memData),
+		dirs:   map[string]bool{".": true},
+		locked: make(map[string]bool),
 	}
 }
 
@@ -141,6 +144,41 @@ func (m *memFS) MkdirAll(name string) error {
 		}
 		m.dirs[dir] = true
 	}
+	return nil
+}
+
+func (m *memFS) Lock(name string) (io.Closer, error) {
+	f, err := m.Open(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		f, err = m.Create(name)
+	}
+	if err != nil {
+		return nil, err
+	}
+	f.Close()
+	name, _ = clean("lock", name)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.locked[name] {
+		return nil, fmt.Errorf("%s: %w", name, ErrLocked)
+	}
+	m.locked[name] = true
+	return &memLock{fs: m, name: name}, nil
+}
+
+// memLock releases an in-memory lock once.
+type memLock struct {
+	fs   *memFS
+	name string
+	once sync.Once
+}
+
+func (l *memLock) Close() error {
+	l.once.Do(func() {
+		l.fs.mu.Lock()
+		delete(l.fs.locked, l.name)
+		l.fs.mu.Unlock()
+	})
 	return nil
 }
 

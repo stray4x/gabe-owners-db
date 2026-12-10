@@ -313,3 +313,29 @@ func TestConcurrentWrites(t *testing.T) {
 		}
 	})
 }
+
+func TestLock(t *testing.T) {
+	forEachFS(t, func(t *testing.T, fsys FS) {
+		first, err := fsys.Lock("lock")
+		if err != nil {
+			t.Fatalf("Lock: %v", err)
+		}
+		if ok, _ := fsys.Exists("lock"); !ok {
+			t.Error("Lock did not create the file")
+		}
+		if _, err := fsys.Lock("lock"); !errors.Is(err, ErrLocked) {
+			t.Errorf("second Lock: err = %v, want ErrLocked", err)
+		}
+		if err := first.Close(); err != nil {
+			t.Fatalf("releasing the lock: %v", err)
+		}
+		again, err := fsys.Lock("lock")
+		if err != nil {
+			t.Fatalf("Lock after release: %v", err)
+		}
+		again.Close()
+		if _, err := fsys.Lock("../lock"); !errors.Is(err, fs.ErrInvalid) {
+			t.Errorf("Lock(../lock): err = %v, want ErrInvalid", err)
+		}
+	})
+}

@@ -3,3 +3,6 @@
 
 # air live-reload output
 /tmp/
+
+# Local test database
+/mydb/

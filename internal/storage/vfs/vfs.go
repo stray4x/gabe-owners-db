@@ -2,9 +2,14 @@
 package vfs
 
 import (
+	"errors"
+	"io"
 	"io/fs"
 	"path/filepath"
 )
+
+// ErrLocked is returned by Lock when someone else holds the lock.
+var ErrLocked = errors.New("vfs: file is locked by someone else")
 
 // FS is a tree of files; names are relative to its root and use forward slashes.
 type FS interface {
@@ -22,6 +27,9 @@ type FS interface {
 
 	// MkdirAll creates a directory and any missing parents; existing ones are fine.
 	MkdirAll(name string) error
+
+	// Lock takes an exclusive lock on the named file, creating it if needed; ErrLocked if it is held.
+	Lock(name string) (io.Closer, error)
 }
 
 // File is an open file; offsets are explicit, so it can be shared between goroutines.

@@ -344,3 +344,16 @@ func TestTableSurvivesRestart(t *testing.T) {
 		t.Errorf("rows after restart:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+func TestOnlyOneOpen(t *testing.T) {
+	for name, fsys := range map[string]vfs.FS{"mem": vfs.NewMem(), "os": vfs.NewOS(t.TempDir())} {
+		t.Run(name, func(t *testing.T) {
+			c := newDB(t, fsys)
+			if _, err := Open(fsys); !errors.Is(err, ErrInUse) {
+				t.Errorf("second Open while the first is open: err = %v, want ErrInUse", err)
+			}
+			mustClose(t, c)
+			mustClose(t, mustOpen(t, fsys))
+		})
+	}
+}

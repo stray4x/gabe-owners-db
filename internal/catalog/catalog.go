@@ -4,7 +4,7 @@ package catalog
 import (
 	"errors"
 	"fmt"
-	"io/fs"
+	"io"
 	"math"
 
 	"github.com/stray4x/gabe-owners-db/internal/storage/heap"
@@ -20,6 +20,9 @@ const (
 	FirstUserRel uint32 = 16384
 )
 
+// lockName is the file whose lock marks the data directory as in use, like PostgreSQL's postmaster.pid.
+const lockName = "lock"
+
 // MaxNameLen is the longest table or column name in bytes, as PostgreSQL's NAMEDATALEN - 1.
 const MaxNameLen = 63
 
@@ -27,6 +30,7 @@ const MaxNameLen = 63
 var (
 	ErrCorrupt            = errors.New("catalog: corrupt")
 	ErrNotInitialized     = errors.New("catalog: not a gabedb data directory")
+	ErrInUse              = errors.New("catalog: database is in use by another process")
 	ErrAlreadyInitialized = errors.New("catalog: data directory is already initialized")
 	ErrTableExists        = errors.New("catalog: table already exists")
 	ErrTableNotFound      = errors.New("catalog: table does not exist")
@@ -94,6 +98,7 @@ var (
 // Catalog is an open data directory; it is not safe for concurrent use until M6.
 type Catalog struct {
 	fsys    vfs.FS
+	lock    io.Closer
 	ctlFile vfs.File
 	ctl     control
 	tables  *heap.Heap
@@ -132,31 +137,40 @@ func Init(fsys vfs.FS) (err error) {
 	return errors.Join(writeControl(f, control{nextRel: FirstUserRel}), f.Close())
 }
 
-// Open opens the catalog of an initialized data directory.
+// Open opens the catalog of an initialized data directory and locks it, so only one process uses it at a time.
 func Open(fsys vfs.FS) (*Catalog, error) {
-	f, err := fsys.Open(controlName)
-	if errors.Is(err, fs.ErrNotExist) {
+	if ok, err := fsys.Exists(controlName); err != nil {
+		return nil, err
+	} else if !ok {
 		return nil, ErrNotInitialized
+	}
+	lock, err := fsys.Lock(lockName)
+	if errors.Is(err, vfs.ErrLocked) {
+		return nil, ErrInUse
 	}
 	if err != nil {
 		return nil, err
 	}
-	c := &Catalog{fsys: fsys, ctlFile: f}
+	f, err := fsys.Open(controlName)
+	if err != nil {
+		return nil, errors.Join(err, lock.Close())
+	}
+	c := &Catalog{fsys: fsys, lock: lock, ctlFile: f}
 	if c.ctl, err = readControl(f); err != nil {
-		return nil, errors.Join(err, f.Close())
+		return nil, errors.Join(err, f.Close(), lock.Close())
 	}
 	if c.tables, err = heap.Open(fsys, FileName(TablesRel)); err != nil {
-		return nil, errors.Join(corrupt(err, tablesTable.Name), f.Close())
+		return nil, errors.Join(corrupt(err, tablesTable.Name), f.Close(), lock.Close())
 	}
 	if c.columns, err = heap.Open(fsys, FileName(ColumnsRel)); err != nil {
-		return nil, errors.Join(corrupt(err, columnsTable.Name), c.tables.Close(), f.Close())
+		return nil, errors.Join(corrupt(err, columnsTable.Name), c.tables.Close(), f.Close(), lock.Close())
 	}
 	return c, nil
 }
 
-// Close closes the catalog files.
+// Close closes the catalog files and releases the lock last.
 func (c *Catalog) Close() error {
-	return errors.Join(c.tables.Close(), c.columns.Close(), c.ctlFile.Close())
+	return errors.Join(c.tables.Close(), c.columns.Close(), c.ctlFile.Close(), c.lock.Close())
 }
 
 // CreateTable records a new table and creates its empty file.

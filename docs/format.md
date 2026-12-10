@@ -14,11 +14,17 @@ readable by their owner only (`0600`, directories `0700`).
 ```
 <dir>/
 ├── control        control file
+├── lock           empty; locked while a process has the database open
 └── base/
     ├── 1          gabe_tables
     ├── 2          gabe_columns
     └── 16384 …    user tables, one file each
 ```
+
+`lock` is created on first open. A process holds an exclusive `flock` on it
+while the database is open, so a second process gets "database is in use"
+instead of corrupting the files; the lock goes away when the process exits,
+even if it crashes. It plays the role of PostgreSQL's `postmaster.pid`.
 
 Every table lives in `base/<relation number>`, a file of pages. Catalog
 tables have fixed numbers; user tables are numbered from 16384 up, as in
