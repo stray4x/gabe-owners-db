@@ -31,15 +31,19 @@ gabe-owners-db/
 │   └── workflows/
 │       └── ci.yml         CI: gofmt, go vet, go test -race
 ├── cmd/
-│   └── gabedb/            the gabedb binary: init, repl, serve (stubs for now)
+│   └── gabedb/            the gabedb binary: init; repl and serve are stubs for now
 ├── docs/
 │   ├── ARCHITECTURE.md    this file
 │   ├── REQUIREMENTS.md    scope, requirements and milestones
 │   └── format.md          on-disk format, byte by byte
 ├── internal/
-│   └── storage/
-│       ├── page/          slotted page; reading and writing page N of a file
-│       └── vfs/           file layer: FS and File interfaces, on-disk and in-memory implementations
+│   ├── catalog/           control file, catalog tables, creating and finding tables, init
+│   ├── storage/
+│   │   ├── heap/          table file: insert returns a TID, get by TID, scan in TID order
+│   │   ├── page/          slotted page; TID; reading and writing page N of a file
+│   │   ├── tuple/         row format: encoding values to bytes and decoding them with a schema
+│   │   └── vfs/           file layer: FS and File interfaces, on-disk and in-memory implementations
+│   └── types/             column types and values: INT, FLOAT, TEXT, BOOL, NULL; comparison; text form
 ├── .gitignore
 ├── go.mod                 Go module github.com/stray4x/gabe-owners-db
 ├── Makefile               build, run, test, fmt, vet, check (same as CI), clean

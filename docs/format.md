@@ -6,6 +6,49 @@ the formats it introduces.
 
 All integers are little-endian and unsigned unless stated otherwise.
 
+## Data directory
+
+`gabedb init <dir>` creates a database in a directory of its own. Files are
+readable by their owner only (`0600`, directories `0700`).
+
+```
+<dir>/
+├── control        control file
+└── base/
+    ├── 1          gabe_tables
+    ├── 2          gabe_columns
+    └── 16384 …    user tables, one file each
+```
+
+Every table lives in `base/<relation number>`, a file of pages. Catalog
+tables have fixed numbers; user tables are numbered from 16384 up, as in
+PostgreSQL, and a number is never reused.
+
+## Control file
+
+`control` is exactly 512 bytes, small enough to be written by one disk sector
+write. It is overwritten in place and synced every time it changes, and it is
+written last by `init`, so a directory without a valid control file is not a
+database.
+
+| Offset | Size | Field | Meaning |
+|---|---|---|---|
+| 0 | 8 | magic | ASCII `gabedb` followed by two zero bytes. |
+| 8 | 4 | version | Control file format version, currently 1. |
+| 12 | 4 | next relation | Number given to the next table created. |
+| 16 | 4 | checksum | CRC-32C (Castagnoli) of bytes 0–15. |
+| 20 | 492 | — | Zero. |
+
+Right after `init`:
+
+```
+00000000  67 61 62 65 64 62 00 00  01 00 00 00 00 40 00 00  |gabedb.......@..|
+00000010  6c 3a 3e 9c 00 00 00 00  00 00 00 00 00 00 00 00  |l:>.............|
+```
+
+The magic is `gabedb`, the version is 1, the next relation is `0x4000` =
+16384, and the checksum is `0x9c3e3a6c`.
+
 ## Page
 
 Every table and index file is a sequence of pages of 8192 bytes. Page `N`
@@ -147,3 +190,109 @@ The last line, `00002000` = 8192, is the file size: exactly one page.
 Slots grow down from the header, items grow up from the end, and the page
 is full when they meet. To read item 1, look at slot 1 (offset
 `24 + 1 × 4 = 28`): offset 8181, length 6, which gives `world!`.
+
+## Row
+
+A table row is stored as one item of a page. Its bytes do not name the
+columns or their types: the reader decodes them with the table's schema from
+the catalog, the list of columns in order with their types.
+
+```
+┌──────────────┬─────────────┬──────────────────────────────────────┐
+│ column count │ null bitmap │ values of the non-NULL columns       │
+│   2 bytes    │ ⌈count/8⌉   │ in column order                      │
+└──────────────┴─────────────┴──────────────────────────────────────┘
+```
+
+### Header
+
+| Offset | Size | Field | Meaning |
+|---|---|---|---|
+| 0 | 2 | column count | Number of columns the row was written with. |
+| 2 | ⌈count / 8⌉ | null bitmap | One bit per column; bit `i % 8` of byte `i / 8` is 1 if column `i` is NULL. |
+
+### Values
+
+Right after the bitmap come the values of the columns whose bit is 0, in
+column order, with no gaps and no alignment. A NULL column takes no bytes.
+
+| Type | Size | Encoding |
+|---|---|---|
+| `INT` | 8 | Signed 64-bit integer (two's complement). |
+| `FLOAT` | 8 | IEEE 754 double, the 64 bits as an integer. |
+| `BOOL` | 1 | 0 for false, 1 for true; any other byte is corrupt. |
+| `TEXT` | 4 + length | Length in bytes, then the UTF-8 bytes. |
+
+A row must end exactly after its last value; extra bytes mean the row is
+corrupt.
+
+### Rows and schema changes
+
+- **Added column.** A row written before `ADD COLUMN` has a smaller column
+  count. Columns past that count read as the column's default, or NULL if it
+  has none. Old rows are never rewritten.
+- **Dropped column.** The column stays in the schema, marked as dropped. New
+  rows store it as NULL; old rows keep its value, which is decoded only to
+  skip its bytes and is never returned.
+- **More columns than the schema.** A row cannot have a column count larger
+  than the schema, since columns are never removed from it; such a row is
+  corrupt.
+
+### Example
+
+A table `(id INT, name TEXT)` and the row `(1, 'Ann')`, 18 bytes:
+
+```
+02 00  00  01 00 00 00 00 00 00 00  03 00 00 00  41 6e 6e
+└cnt┘ └nb┘ └──────── id ─────────┘  └─ length ─┘ └─Ann──┘
+```
+
+| Bytes | Hex | Field | Value |
+|---|---|---|---|
+| 0–1 | `02 00` | column count | 2 |
+| 2 | `00` | null bitmap | no NULLs |
+| 3–10 | `01 00 00 00 00 00 00 00` | `id` | 1 |
+| 11–14 | `03 00 00 00` | `name` length | 3 |
+| 15–17 | `41 6e 6e` | `name` | `Ann` |
+
+The row `(NULL, 'x')` takes 8 bytes, because `id` is not stored at all:
+
+```
+02 00  01  01 00 00 00  78
+└cnt┘ └nb┘ └─ length ─┘ └x┘
+```
+
+The bitmap byte `01` has bit 0 set: column 0 (`id`) is NULL.
+
+## Catalog tables
+
+The schema of the database is stored in ordinary heap tables, whose rows use
+the row format above. Their own schemas are fixed in the code, which is how
+the database can read them before it knows anything else; `init` also writes
+rows describing them, so they appear in the catalog like any other table.
+
+### gabe_tables (`base/1`)
+
+One row per table, catalog tables included.
+
+| Position | Column | Type | Meaning |
+|---|---|---|---|
+| 1 | `relnum` | `INT` | Relation number, the name of the table's file in `base/`. |
+| 2 | `name` | `TEXT` | Table name. |
+
+### gabe_columns (`base/2`)
+
+One row per column of every table, dropped columns included.
+
+| Position | Column | Type | Meaning |
+|---|---|---|---|
+| 1 | `table_relnum` | `INT` | Relation number of the table. |
+| 2 | `position` | `INT` | Position of the column in the row, from 1. |
+| 3 | `name` | `TEXT` | Column name. |
+| 4 | `type` | `INT` | Type as a PostgreSQL type OID: 16 `BOOL`, 20 `INT`, 25 `TEXT`, 701 `FLOAT`. |
+| 5 | `not_null` | `BOOL` | Whether the column is `NOT NULL`. |
+| 6 | `dropped` | `BOOL` | Whether the column was dropped. |
+| 7 | `default_value` | `TEXT` | Default in its text form, or NULL if there is none. |
+
+Every column except `default_value` is never NULL. The positions of one
+table are 1, 2, … with no gaps.
