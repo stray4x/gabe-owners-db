@@ -46,7 +46,7 @@ func Run(db Executor, in io.Reader, out, errOut io.Writer, interactive bool) err
 		line := scanner.Text()
 		// As in psql, a backslash command works even in the middle of a statement.
 		if strings.HasPrefix(strings.TrimSpace(line), `\`) {
-			if quit := metaCommand(strings.TrimSpace(line), errOut); quit {
+			if quit := metaCommand(db, strings.TrimSpace(line), out, errOut); quit {
 				return nil
 			}
 			continue
@@ -62,15 +62,6 @@ func Run(db Executor, in io.Reader, out, errOut io.Writer, interactive bool) err
 		execute(db, split.rest(), out, errOut)
 	}
 	return scanner.Err()
-}
-
-// metaCommand handles a backslash command and reports whether the shell should quit.
-func metaCommand(cmd string, errOut io.Writer) bool {
-	if cmd == `\q` {
-		return true
-	}
-	fmt.Fprintf(errOut, "invalid command %s\n", strings.Fields(cmd)[0])
-	return false
 }
 
 // execute runs one statement and prints its results, or its error with the place it points to.

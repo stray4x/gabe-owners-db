@@ -104,6 +104,15 @@ func (p Page) Item(slot int) ([]byte, error) {
 	return p[off : off+n : off+n], nil
 }
 
+// DeleteItem marks slot as unused; the bytes stay until the page is compacted (VACUUM, M4), and the slot number is not reused.
+func (p Page) DeleteItem(slot int) error {
+	if _, err := p.Item(slot); err != nil {
+		return err
+	}
+	p.setSlot(slot, 0, 0)
+	return nil
+}
+
 // Validate checks the header and every slot; call it on pages read from disk.
 func (p Page) Validate() error {
 	if len(p) != Size {

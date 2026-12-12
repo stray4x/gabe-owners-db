@@ -357,3 +357,104 @@ func TestOnlyOneOpen(t *testing.T) {
 		})
 	}
 }
+
+func TestDropTable(t *testing.T) {
+	fsys := vfs.NewMem()
+	c := newDB(t, fsys)
+	mustCreateTable(t, c, "a", Column{Name: "x", Type: types.Int})
+	mustCreateTable(t, c, "b", Column{Name: "y", Type: types.Int})
+	if err := c.DropTable("a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Table("a"); !errors.Is(err, ErrTableNotFound) {
+		t.Errorf("Table after DropTable: err = %v", err)
+	}
+	if ok, _ := fsys.Exists(FileName(FirstUserRel)); ok {
+		t.Error("the table file is still there")
+	}
+	if err := c.DropTable("a"); !errors.Is(err, ErrTableNotFound) {
+		t.Errorf("second DropTable: err = %v", err)
+	}
+	if err := c.DropTable("gabe_tables"); !errors.Is(err, ErrSystemTable) {
+		t.Errorf("DropTable(gabe_tables): err = %v, want ErrSystemTable", err)
+	}
+	again := mustCreateTable(t, c, "a", Column{Name: "z", Type: types.Text})
+	if again.RelNum != FirstUserRel+2 {
+		t.Errorf("recreated table got relation number %d, want %d: numbers are never reused", again.RelNum, FirstUserRel+2)
+	}
+	mustClose(t, c)
+	c = mustOpen(t, fsys)
+	defer mustClose(t, c)
+	tables, err := c.Tables()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tbl := range tables {
+		names = append(names, tbl.Name)
+	}
+	if got := strings.Join(names, ","); got != "gabe_tables,gabe_columns,b,a" {
+		t.Errorf("tables after reopening = %s", got)
+	}
+}
+
+func TestAlterColumns(t *testing.T) {
+	fsys := vfs.NewMem()
+	c := newDB(t, fsys)
+	mustCreateTable(t, c, "t", Column{Name: "a", Type: types.Int}, Column{Name: "b", Type: types.Text})
+
+	if _, err := c.AddColumn("t", Column{Name: "c", Type: types.Int, Default: types.NewInt(18)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.DropColumn("t", "b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RenameColumn("t", "a", "id"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.AddColumn("t", Column{Name: "b", Type: types.Bool}); err != nil {
+		t.Fatalf("adding a column with the name of a dropped one: %v", err)
+	}
+	mustClose(t, c)
+
+	c = mustOpen(t, fsys)
+	defer mustClose(t, c)
+	tbl, err := c.Table("t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, col := range tbl.Columns {
+		s := col.Name + ":" + col.Type.String()
+		if col.Dropped {
+			s += ":dropped"
+		}
+		if col.Default.Type() != 0 {
+			s += "=" + col.Default.String()
+		}
+		got = append(got, s)
+	}
+	if want := "id:INT b:TEXT:dropped c:INT=18 b:BOOL"; strings.Join(got, " ") != want {
+		t.Errorf("columns = %s, want %s", strings.Join(got, " "), want)
+	}
+
+	tests := []struct {
+		name string
+		err  error
+		want error
+	}{
+		{"add existing", func() error { _, err := c.AddColumn("t", Column{Name: "c", Type: types.Int}); return err }(), ErrColumnExists},
+		{"drop missing", c.DropColumn("t", "nope"), ErrColumnNotFound},
+		{"drop dropped", c.DropColumn("t", "x"), ErrColumnNotFound},
+		{"rename to existing", c.RenameColumn("t", "id", "c"), ErrColumnExists},
+		{"rename missing", c.RenameColumn("t", "nope", "x"), ErrColumnNotFound},
+		{"rename too long", c.RenameColumn("t", "id", strings.Repeat("x", MaxNameLen+1)), ErrInvalidDefinition},
+		{"alter catalog", c.DropColumn("gabe_columns", "name"), ErrSystemTable},
+		{"alter missing table", c.DropColumn("nope", "a"), ErrTableNotFound},
+	}
+	for _, tt := range tests {
+		if !errors.Is(tt.err, tt.want) {
+			t.Errorf("%s: err = %v, want %v", tt.name, tt.err, tt.want)
+		}
+	}
+}

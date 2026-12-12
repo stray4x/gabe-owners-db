@@ -1,0 +1,90 @@
+> create table n (i int, f float, t text, b bool);
+CREATE TABLE
+> insert into n values (7, 2.5, 'abc', true), (-7, -0.5, 'B', false), (0, null, null, null);
+INSERT 0 3
+> select i, i + 1, i - 10, i * 3, i / 2, i % 3, -i from n;
+= i:int8 | ?column?:int8 | ?column?:int8 | ?column?:int8 | ?column?:int8 | ?column?:int8 | ?column?:int8
+- 7 | 8 | -3 | 21 | 3 | 1 | -7
+- -7 | -6 | -17 | -21 | -3 | -1 | 7
+- 0 | 1 | -10 | 0 | 0 | 0 | 0
+> select i / 2.0, i * 0.5 from n where i <> 0;
+= ?column?:numeric | ?column?:numeric
+- 3.5000000000000000 | 3.5
+- -3.5000000000000000 | -3.5
+> select f, f * 2, f + i, f / 4 from n;
+= f:float8 | ?column?:float8 | ?column?:float8 | ?column?:float8
+- 2.5 | 5 | 9.5 | 0.625
+- -0.5 | -1 | -7.5 | -0.125
+- NULL | NULL | NULL | NULL
+> select i from n where i > 0;
+= i:int8
+- 7
+> select i from n where i >= -7 and i < 7;
+= i:int8
+- -7
+- 0
+> select i from n where i = 7 or f < 0;
+= i:int8
+- 7
+- -7
+> select i from n where not (i = 7);
+= i:int8
+- -7
+- 0
+> select i from n where f is null;
+= i:int8
+- 0
+> select i from n where f is not null and b;
+= i:int8
+- 7
+> select i from n where b = false;
+= i:int8
+- -7
+> select t from n where t < 'a';
+= t:text
+- B
+> select t from n where t > 'B';
+= t:text
+- abc
+> select 1 + 2 * 3, (1 + 2) * 3, 7 - 2 - 1, 2 * 3 % 4, - - 5 from n where i = 0;
+= ?column?:int4 | ?column?:int4 | ?column?:int4 | ?column?:int4 | ?column?:int4
+- 7 | 9 | 4 | 2 | 5
+> select null = null, null and false, null or true, not null from n where i = 0;
+= ?column?:bool | ?column?:bool | ?column?:bool | ?column?:bool
+- NULL | f | t | NULL
+> select b and null, b or null, not b from n;
+= ?column?:bool | ?column?:bool | ?column?:bool
+- NULL | t | f
+- f | NULL | t
+- NULL | NULL | NULL
+> select i is null, f is not null from n;
+= ?column?:bool | ?column?:bool
+- f | t
+- f | t
+- f | f
+> select i from n where i * 2 > i + 3;
+= i:int8
+- 7
+> select i * 9223372036854775807 from n where i = 7;
+ERROR 22003
+> select 1 / 0 from n where i = 0;
+ERROR 22012
+> select i % 0 from n where i = 7;
+ERROR 22012
+> select f / 0 from n where i = 7;
+ERROR 22012
+> select t + 1 from n;
+ERROR 42883
+> select i from n where i;
+ERROR 42804
+> select i and true from n;
+ERROR 42804
+> select -t from n;
+ERROR 42883
+> select i from n where i = '7';
+= i:int8
+- 7
+> select i from n where i = 'x';
+ERROR 22P02
+> select i from n where t = 1;
+ERROR 42883

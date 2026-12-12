@@ -225,3 +225,31 @@ func FuzzPage(f *testing.F) {
 		}
 	})
 }
+
+func TestDeleteItem(t *testing.T) {
+	p := New()
+	mustAdd(t, p, []byte("a"))
+	mustAdd(t, p, []byte("b"))
+	free := p.FreeSpace()
+	if err := p.DeleteItem(0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Item(0); !errors.Is(err, ErrUnusedSlot) {
+		t.Errorf("Item of a deleted slot: err = %v, want ErrUnusedSlot", err)
+	}
+	if got := mustItem(t, p, 1); string(got) != "b" {
+		t.Errorf("the other item changed to %q", got)
+	}
+	if err := p.Validate(); err != nil {
+		t.Errorf("page with a deleted item fails Validate: %v", err)
+	}
+	if p.FreeSpace() != free || p.NumSlots() != 2 {
+		t.Error("deleting must not move items or reuse the slot before compaction")
+	}
+	if err := p.DeleteItem(0); !errors.Is(err, ErrUnusedSlot) {
+		t.Errorf("second delete: err = %v, want ErrUnusedSlot", err)
+	}
+	if err := p.DeleteItem(5); !errors.Is(err, ErrInvalidSlot) {
+		t.Errorf("delete of a missing slot: err = %v, want ErrInvalidSlot", err)
+	}
+}

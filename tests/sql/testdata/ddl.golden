@@ -1,0 +1,76 @@
+> create table u (id int not null, name text, nick text);
+CREATE TABLE
+> insert into u values (1, 'Ann', 'a'), (2, 'Bob', 'b');
+INSERT 0 2
+> alter table u add column age int default 18;
+ALTER TABLE
+> alter table u drop column nick;
+ALTER TABLE
+> alter table u rename name to full_name;
+ALTER TABLE
+> insert into u (id, full_name, age) values (3, 'Cy', 40);
+INSERT 0 1
+> insert into u (id) values (4);
+INSERT 0 1
+> select * from u;
+= id:int8 | full_name:text | age:int8
+- 1 | Ann | 18
+- 2 | Bob | 18
+- 3 | Cy | 40
+- 4 | NULL | 18
+> select id from u where age > 20;
+= id:int8
+- 3
+> alter table u add email text not null;
+ERROR 23502
+> alter table u add email text not null default 'x';
+ALTER TABLE
+> select id, email from u;
+= id:int8 | email:text
+- 1 | x
+- 2 | x
+- 3 | x
+- 4 | x
+> alter table u add age int;
+ERROR 42701
+> alter table u drop column nope;
+ERROR 42703
+> alter table u rename id to age;
+ERROR 42701
+> alter table nope add x int;
+ERROR 42P01
+> alter table u add nick text;
+ALTER TABLE
+> select id, nick from u;
+= id:int8 | nick:text
+- 1 | NULL
+- 2 | NULL
+- 3 | NULL
+- 4 | NULL
+> create table e (a int);
+CREATE TABLE
+> alter table e add b int not null;
+ALTER TABLE
+> insert into e (a) values (1);
+ERROR 23502
+> alter table e drop a;
+ALTER TABLE
+> alter table e drop b;
+ALTER TABLE
+> select * from e;
+=
+> drop table e;
+DROP TABLE
+> drop table e;
+ERROR 42P01
+> create table d (a int, b int default a);
+ERROR 0A000
+> alter table u add z int default id * 2;
+ERROR 0A000
+> create table s (x text);
+CREATE TABLE
+> insert into s values ('a b'), ('tab x');
+INSERT 0 2
+> select x from s where x like 'a %';
+= x:text
+- a  b

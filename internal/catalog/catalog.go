@@ -223,19 +223,30 @@ func validate(name string, cols []Column) error {
 	}
 	seen := make(map[string]bool)
 	for _, col := range cols {
-		if err := validateName("column", col.Name); err != nil {
+		if err := validateColumn(col); err != nil {
 			return err
+		}
+		if col.Dropped {
+			continue
 		}
 		if seen[col.Name] {
 			return fmt.Errorf("%w: column %q specified more than once", ErrInvalidDefinition, col.Name)
 		}
 		seen[col.Name] = true
-		if !col.Type.Valid() {
-			return fmt.Errorf("%w: column %q has unsupported type %s", ErrInvalidDefinition, col.Name, col.Type)
-		}
-		if d := col.Default.Type(); d != 0 && d != col.Type {
-			return fmt.Errorf("%w: default of column %q is %s, the column is %s", ErrInvalidDefinition, col.Name, d, col.Type)
-		}
+	}
+	return nil
+}
+
+// validateColumn checks the name, type and default of one column; names only need to be unique among live columns.
+func validateColumn(col Column) error {
+	if err := validateName("column", col.Name); err != nil {
+		return err
+	}
+	if !col.Type.Valid() {
+		return fmt.Errorf("%w: column %q has unsupported type %s", ErrInvalidDefinition, col.Name, col.Type)
+	}
+	if d := col.Default.Type(); d != 0 && d != col.Type {
+		return fmt.Errorf("%w: default of column %q is %s, the column is %s", ErrInvalidDefinition, col.Name, d, col.Type)
 	}
 	return nil
 }

@@ -1,0 +1,53 @@
+> create table c (n int, s text, b bool, f float);
+CREATE TABLE
+> insert into c (n) values (2.5), (-2.5), (3.49), (1e3), (' 7 ');
+INSERT 0 5
+> select n from c;
+= n:int8
+- 3
+- -3
+- 3
+- 1000
+- 7
+> insert into c (n) values (1e19);
+ERROR 22003
+> insert into c (s) values (42), (1.5), (true), (false);
+INSERT 0 4
+> select s from c where s is not null;
+= s:text
+- 42
+- 1.5
+- true
+- false
+> insert into c (b) values ('yes'), ('of'), ('TR'), ('1'), (' f ');
+INSERT 0 5
+> select b from c where b is not null;
+= b:bool
+- t
+- f
+- t
+- t
+- f
+> insert into c (b) values ('o');
+ERROR 22P02
+> insert into c (n) values ('2.5');
+ERROR 22P02
+> insert into c (n) values ('99999999999999999999');
+ERROR 22003
+> insert into c (f) values ('1e-400');
+ERROR 22003
+> insert into c (f) values ('1e400');
+ERROR 22003
+> insert into c (f) values ('1_000');
+ERROR 22P02
+> insert into c (n) values ('1_000');
+INSERT 0 1
+> insert into c (n) values ('0x10');
+INSERT 0 1
+> insert into c (f) values ('0x1p-2');
+INSERT 0 1
+> select n, f from c where n > 100 or f is not null;
+= n:int8 | f:float8
+- 1000 | NULL
+- 1000 | NULL
+- NULL | 0.25

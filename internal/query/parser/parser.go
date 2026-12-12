@@ -16,11 +16,11 @@ func syntaxError(pos int, format string, args ...any) *sqlerr.Error {
 
 // reserved words cannot be used as names unless quoted, as in PostgreSQL.
 var reserved = map[string]bool{
-	"and": true, "as": true, "create": true, "distinct": true, "false": true, "from": true,
+	"and": true, "as": true, "column": true, "create": true, "default": true, "distinct": true, "false": true, "from": true,
 	"group": true, "having": true, "in": true, "insert": true, "into": true, "is": true,
 	"join": true, "left": true, "like": true, "limit": true, "not": true, "null": true,
 	"offset": true, "on": true, "or": true, "order": true, "select": true, "table": true,
-	"true": true, "values": true, "where": true,
+	"to": true, "true": true, "values": true, "where": true,
 }
 
 // typeNames maps SQL type names to our types; DOUBLE PRECISION is handled separately.
@@ -73,6 +73,25 @@ func (p *parser) statement() (Statement, error) {
 			return nil, err
 		}
 		return p.createTable()
+	case p.keyword("drop"):
+		if err := p.expectKeyword("table"); err != nil {
+			return nil, err
+		}
+		st := &DropTable{}
+		if p.keyword("if") {
+			if err := p.expectKeyword("exists"); err != nil {
+				return nil, err
+			}
+			st.IfExists = true
+		}
+		var err error
+		st.Table, err = p.ident()
+		return st, err
+	case p.keyword("alter"):
+		if err := p.expectKeyword("table"); err != nil {
+			return nil, err
+		}
+		return p.alterTable()
 	case p.keyword("insert"):
 		if err := p.expectKeyword("into"); err != nil {
 			return nil, err
@@ -128,6 +147,48 @@ func (p *parser) createTable() (*CreateTable, error) {
 	return st, p.expectSymbol(")")
 }
 
+// alterTable parses the rest of ALTER TABLE name ADD | DROP | RENAME [COLUMN] ...
+func (p *parser) alterTable() (*AlterTable, error) {
+	table, err := p.ident()
+	if err != nil {
+		return nil, err
+	}
+	st := &AlterTable{Table: table}
+	switch {
+	case p.keyword("add"):
+		p.keyword("column")
+		col, err := p.columnDef()
+		if err != nil {
+			return nil, err
+		}
+		st.Action = &AddColumn{Column: col}
+	case p.keyword("drop"):
+		p.keyword("column")
+		col, err := p.ident()
+		if err != nil {
+			return nil, err
+		}
+		st.Action = &DropColumn{Column: col}
+	case p.keyword("rename"):
+		p.keyword("column")
+		col, err := p.ident()
+		if err != nil {
+			return nil, err
+		}
+		if err := p.expectKeyword("to"); err != nil {
+			return nil, err
+		}
+		newName, err := p.ident()
+		if err != nil {
+			return nil, err
+		}
+		st.Action = &RenameColumn{Column: col, NewName: newName}
+	default:
+		return nil, p.unexpected()
+	}
+	return st, nil
+}
+
 func (p *parser) columnDef() (ColumnDef, error) {
 	name, err := p.ident()
 	if err != nil {
@@ -149,6 +210,14 @@ func (p *parser) columnDef() (ColumnDef, error) {
 			col.NotNull = true
 		case p.keyword("null"):
 			nullable = true
+		case p.keyword("default"):
+			if col.Default != nil {
+				return ColumnDef{}, syntaxError(pos, "multiple default values specified for column %q", name.Name)
+			}
+			var err error
+			if col.Default, err = p.expr(); err != nil {
+				return ColumnDef{}, err
+			}
 		default:
 			return col, nil
 		}

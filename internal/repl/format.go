@@ -18,39 +18,76 @@ func printResult(w io.Writer, res *engine.Result) {
 		fmt.Fprintln(w, res.Tag)
 		return
 	}
+	printTable(w, "", res)
+}
+
+// printTable prints rows as psql's aligned format: an optional centered title, the header, a rule, the rows and a count.
+func printTable(w io.Writer, title string, res *engine.Result) {
 	widths := make([]int, len(res.Columns))
-	cells := make([][]string, len(res.Rows))
 	for i, col := range res.Columns {
 		widths[i] = width(col.Name)
 	}
+	// Each cell is split into its lines, so a value with newlines takes several lines of the table.
+	cells := make([][][]string, len(res.Rows))
 	for r, row := range res.Rows {
-		cells[r] = make([]string, len(row))
+		cells[r] = make([][]string, len(row))
 		for i, v := range row {
+			text := ""
 			if !v.IsNull() {
-				cells[r][i] = v.String()
+				text = v.String()
 			}
-			widths[i] = max(widths[i], width(cells[r][i]))
+			cells[r][i] = strings.Split(text, "\n")
+			for _, line := range cells[r][i] {
+				widths[i] = max(widths[i], width(line))
+			}
 		}
 	}
 
-	header := make([]string, len(res.Columns))
-	rule := make([]string, len(res.Columns))
-	for i, col := range res.Columns {
-		header[i] = center(col.Name, widths[i])
-		rule[i] = strings.Repeat("-", widths[i]+2)
-	}
-	printLine(w, header)
-	fmt.Fprintln(w, strings.Join(rule, "+"))
-	for _, row := range cells {
-		line := make([]string, len(row))
-		for i, cell := range row {
-			if isNumeric(res.Columns[i].Type) {
-				line[i] = strings.Repeat(" ", widths[i]-width(cell)) + cell
-			} else {
-				line[i] = cell + strings.Repeat(" ", widths[i]-width(cell))
-			}
+	if title != "" {
+		total := 0
+		for _, wd := range widths {
+			total += wd + 3
 		}
-		printLine(w, line)
+		fmt.Fprintln(w, strings.TrimRight(center(title, max(total-1, width(title))), " "))
+	}
+	if len(res.Columns) == 0 {
+		fmt.Fprintln(w, "--")
+	} else {
+		header := make([]string, len(res.Columns))
+		rule := make([]string, len(res.Columns))
+		for i, col := range res.Columns {
+			header[i] = center(col.Name, widths[i])
+			rule[i] = strings.Repeat("-", widths[i]+2)
+		}
+		printLine(w, header, nil)
+		fmt.Fprintln(w, strings.Join(rule, "+"))
+	}
+	for _, row := range cells {
+		if len(row) == 0 {
+			continue
+		}
+		height := 1
+		for _, lines := range row {
+			height = max(height, len(lines))
+		}
+		for k := range height {
+			line := make([]string, len(row))
+			more := make([]bool, len(row))
+			for i, lines := range row {
+				text := ""
+				if k < len(lines) {
+					text = lines[k]
+				}
+				more[i] = k < len(lines)-1
+				pad := strings.Repeat(" ", widths[i]-width(text))
+				if isNumeric(res.Columns[i].Type) {
+					line[i] = pad + text
+				} else {
+					line[i] = text + pad
+				}
+			}
+			printLine(w, line, more)
+		}
 	}
 	if len(res.Rows) == 1 {
 		fmt.Fprintln(w, "(1 row)")
@@ -60,9 +97,21 @@ func printResult(w io.Writer, res *engine.Result) {
 	fmt.Fprintln(w)
 }
 
-// printLine joins padded cells with " | ", with one space at the start and none at the end.
-func printLine(w io.Writer, cells []string) {
-	fmt.Fprintln(w, strings.TrimRight(" "+strings.Join(cells, " | "), " "))
+// printLine writes " cell | cell"; a cell that continues on the next line ends with "+" instead of a space, as in psql.
+func printLine(w io.Writer, cells []string, more []bool) {
+	var b strings.Builder
+	for i, cell := range cells {
+		if i > 0 {
+			b.WriteString("|")
+		}
+		b.WriteString(" " + cell)
+		if i < len(more) && more[i] {
+			b.WriteString("+")
+		} else {
+			b.WriteString(" ")
+		}
+	}
+	fmt.Fprintln(w, strings.TrimRight(b.String(), " "))
 }
 
 func center(s string, w int) string {

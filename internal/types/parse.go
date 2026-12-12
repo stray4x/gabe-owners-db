@@ -3,6 +3,7 @@ package types
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -22,15 +23,61 @@ func Parse(t Type, s string) (Value, error) {
 	return Value{}, fmt.Errorf("types: cannot parse values of %s", t)
 }
 
+// parseInt accepts what PostgreSQL 16+ does: a sign, decimal or 0x/0o/0b digits, and single underscores between digits.
 func parseInt(s string) (Value, error) {
-	v, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
-	if errors.Is(err, strconv.ErrRange) {
-		return Value{}, outOfRange("value %q is out of range for type INT", s)
+	digits := strings.TrimSpace(s)
+	neg := strings.HasPrefix(digits, "-")
+	if neg || strings.HasPrefix(digits, "+") {
+		digits = digits[1:]
 	}
-	if err != nil {
+	base := 10
+	if len(digits) > 1 && digits[0] == '0' {
+		switch digits[1] {
+		case 'x', 'X':
+			base = 16
+		case 'o', 'O':
+			base = 8
+		case 'b', 'B':
+			base = 2
+		}
+		if base != 10 {
+			digits = digits[2:]
+		}
+	}
+	clean, ok := stripUnderscores(digits, base != 10)
+	if !ok {
 		return Value{}, invalidSyntax("invalid input syntax for type INT: %q", s)
 	}
-	return NewInt(v), nil
+	u, err := strconv.ParseUint(clean, base, 64)
+	switch {
+	case errors.Is(err, strconv.ErrRange), !neg && u > math.MaxInt64, neg && u > 1<<63:
+		return Value{}, outOfRange("value %q is out of range for type INT", s)
+	case err != nil:
+		return Value{}, invalidSyntax("invalid input syntax for type INT: %q", s)
+	case neg:
+		return NewInt(int64(-u)), nil
+	}
+	return NewInt(int64(u)), nil
+}
+
+// stripUnderscores removes underscores that stand between two digits; after a 0x, 0o or 0b prefix one may also come first.
+func stripUnderscores(s string, afterPrefix bool) (string, bool) {
+	if !strings.Contains(s, "_") {
+		return s, true
+	}
+	b := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] != '_' {
+			b = append(b, s[i])
+			continue
+		}
+		afterDigit := i > 0 && s[i-1] != '_'
+		beforeDigit := i+1 < len(s) && s[i+1] != '_'
+		if !beforeDigit || !(afterDigit || (afterPrefix && i == 0)) {
+			return "", false
+		}
+	}
+	return string(b), true
 }
 
 // parseFloat accepts what C's strtod does, as PostgreSQL's float8in, but not Go's digit separators.

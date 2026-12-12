@@ -2,7 +2,7 @@ package parser
 
 import "github.com/stray4x/gabe-owners-db/internal/types"
 
-// Statement is one parsed SQL statement: *CreateTable, *Insert, *Select or *Explain.
+// Statement is one parsed SQL statement: *CreateTable, *DropTable, *AlterTable, *Insert, *Select or *Explain.
 type Statement interface {
 	statement()
 }
@@ -25,11 +25,45 @@ type CreateTable struct {
 	Columns []ColumnDef
 }
 
-// ColumnDef is one column of CREATE TABLE.
+// ColumnDef is one column of CREATE TABLE or ALTER TABLE ADD COLUMN; Default is nil when there is no DEFAULT.
 type ColumnDef struct {
 	Name    Ident
 	Type    types.Type
 	NotNull bool
+	Default Expr
+}
+
+// DropTable is DROP TABLE [IF EXISTS] name.
+type DropTable struct {
+	Table    Ident
+	IfExists bool
+}
+
+// AlterTable is ALTER TABLE name with one action: *AddColumn, *DropColumn or *RenameColumn.
+type AlterTable struct {
+	Table  Ident
+	Action AlterAction
+}
+
+// AlterAction is what ALTER TABLE does.
+type AlterAction interface {
+	alterAction()
+}
+
+// AddColumn is ADD [COLUMN] column definition.
+type AddColumn struct {
+	Column ColumnDef
+}
+
+// DropColumn is DROP [COLUMN] name.
+type DropColumn struct {
+	Column Ident
+}
+
+// RenameColumn is RENAME [COLUMN] name TO new name.
+type RenameColumn struct {
+	Column  Ident
+	NewName Ident
 }
 
 // Insert is INSERT INTO table [(columns)] VALUES (row), ...; Columns is nil when no list was given.
@@ -114,7 +148,13 @@ type Explain struct {
 	Pos  int
 }
 
+func (*AddColumn) alterAction()    {}
+func (*DropColumn) alterAction()   {}
+func (*RenameColumn) alterAction() {}
+
 func (*CreateTable) statement() {}
+func (*DropTable) statement()   {}
+func (*AlterTable) statement()  {}
 func (*Explain) statement()     {}
 func (*Insert) statement()      {}
 func (*Select) statement()      {}

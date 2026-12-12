@@ -107,7 +107,14 @@ func TestParseLikePostgres(t *testing.T) {
 		{Float, "1e400", ErrOutOfRange},
 		{Float, "0x1p-2000", ErrOutOfRange},
 		{Int, "9223372036854775808", ErrOutOfRange},
-		{Int, "1_000", ErrInvalidSyntax},
+		{Int, "1__000", ErrInvalidSyntax},
+		{Int, "_1", ErrInvalidSyntax},
+		{Int, "1_", ErrInvalidSyntax},
+		{Int, "0x", ErrInvalidSyntax},
+		{Int, "0x1G", ErrInvalidSyntax},
+		{Int, "- 1", ErrInvalidSyntax},
+		{Int, "0x8000000000000000", ErrOutOfRange},
+		{Int, "-9223372036854775809", ErrOutOfRange},
 		{Int, "abc", ErrInvalidSyntax},
 		{Bool, "o", ErrInvalidSyntax},
 		{Bool, "", ErrInvalidSyntax},
@@ -117,6 +124,31 @@ func TestParseLikePostgres(t *testing.T) {
 	for _, tt := range invalid {
 		if _, err := Parse(tt.typ, tt.in); !errors.Is(err, tt.kind) {
 			t.Errorf("Parse(%s, %q): err = %v, want %v", tt.typ, tt.in, err, tt.kind)
+		}
+	}
+}
+
+func TestParseIntLikePostgres16(t *testing.T) {
+	tests := map[string]int64{
+		"1_000":                 1000,
+		"1_000_000":             1000000,
+		"007":                   7,
+		"0x10":                  16,
+		"0X1f":                  31,
+		"0x_1F":                 31,
+		"-0x10":                 -16,
+		"0o17":                  15,
+		"0b101":                 5,
+		"0b_1_0_1":              5,
+		"-9223372036854775808":  math.MinInt64,
+		"0x7FFF_FFFF_FFFF_FFFF": math.MaxInt64,
+		"-0x8000000000000000":   math.MinInt64,
+		" +42 ":                 42,
+	}
+	for in, want := range tests {
+		v, err := Parse(Int, in)
+		if err != nil || v.Int() != want {
+			t.Errorf("Parse(INT, %q) = %v, %v; want %d", in, v, err, want)
 		}
 	}
 }

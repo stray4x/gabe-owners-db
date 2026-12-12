@@ -23,7 +23,7 @@ type Engine struct {
 	cat *catalog.Catalog
 }
 
-// Result is the outcome of one statement: a command tag as PostgreSQL prints it and, for queries, the rows.
+// Result is a statement's command tag as PostgreSQL prints it; for a query, Columns is non-nil (maybe empty) and Rows holds the rows.
 type Result struct {
 	Tag     string
 	Columns []Column
@@ -89,6 +89,17 @@ func (e *Engine) exec(st parser.Statement) (*Result, error) {
 	switch st := analyzed.(type) {
 	case *analyzer.CreateTable:
 		return e.createTable(st)
+	case *analyzer.DropTable:
+		if st.Missing {
+			return &Result{Tag: "DROP TABLE"}, nil
+		}
+		return schemaChange("DROP TABLE", e.cat.DropTable(st.Name))
+	case *analyzer.AddColumn:
+		return e.addColumn(st)
+	case *analyzer.DropColumn:
+		return schemaChange("ALTER TABLE", e.cat.DropColumn(st.Table.Name, st.Column))
+	case *analyzer.RenameColumn:
+		return schemaChange("ALTER TABLE", e.cat.RenameColumn(st.Table.Name, st.Column, st.NewName))
 	case *analyzer.Insert:
 		return e.insert(st)
 	case *analyzer.Select:
@@ -100,6 +111,13 @@ func (e *Engine) exec(st parser.Statement) (*Result, error) {
 }
 
 func (e *Engine) createTable(st *analyzer.CreateTable) (*Result, error) {
+	for i, def := range st.Defaults {
+		v, err := defaultValue(def)
+		if err != nil {
+			return nil, err
+		}
+		st.Columns[i].Default = v
+	}
 	_, err := e.cat.CreateTable(st.Name, st.Columns)
 	switch {
 	case errors.Is(err, catalog.ErrTableExists):
@@ -110,6 +128,64 @@ func (e *Engine) createTable(st *analyzer.CreateTable) (*Result, error) {
 		return nil, err
 	}
 	return &Result{Tag: "CREATE TABLE"}, nil
+}
+
+// addColumn computes the default once; a NOT NULL column without one can only be added to an empty table, as in PostgreSQL.
+func (e *Engine) addColumn(st *analyzer.AddColumn) (*Result, error) {
+	v, err := defaultValue(st.Default)
+	if err != nil {
+		return nil, err
+	}
+	st.Column.Default = v
+	if st.Column.NotNull && (v.Type() == 0 || v.IsNull()) {
+		empty, err := e.isEmpty(st.Table)
+		if err != nil {
+			return nil, err
+		}
+		if !empty {
+			return nil, sqlerr.New(sqlerr.NotNullViolation, sqlerr.NoPos,
+				"column %q of relation %q contains null values", st.Column.Name, st.Table.Name)
+		}
+	}
+	_, err = e.cat.AddColumn(st.Table.Name, st.Column)
+	return schemaChange("ALTER TABLE", err)
+}
+
+// defaultValue evaluates a DEFAULT expression; no expression gives the zero Value, which the catalog reads as no default.
+func defaultValue(def analyzer.Expr) (types.Value, error) {
+	if def == nil {
+		return types.Value{}, nil
+	}
+	return executor.Eval(def, nil)
+}
+
+func (e *Engine) isEmpty(t *catalog.Table) (empty bool, err error) {
+	h, err := e.cat.OpenHeap(t)
+	if err != nil {
+		return false, err
+	}
+	defer func() { err = errors.Join(err, h.Close()) }()
+	s := h.Scan()
+	return !s.Next(), s.Err()
+}
+
+// schemaChange turns the result of a catalog change into a Result or an error with its SQLSTATE.
+func schemaChange(tag string, err error) (*Result, error) {
+	switch {
+	case err == nil:
+		return &Result{Tag: tag}, nil
+	case errors.Is(err, catalog.ErrTableNotFound):
+		return nil, sqlerr.Wrap(sqlerr.UndefinedTable, sqlerr.NoPos, err)
+	case errors.Is(err, catalog.ErrSystemTable):
+		return nil, sqlerr.Wrap(sqlerr.InsufficientPrivilege, sqlerr.NoPos, err)
+	case errors.Is(err, catalog.ErrColumnExists):
+		return nil, sqlerr.Wrap(sqlerr.DuplicateColumn, sqlerr.NoPos, err)
+	case errors.Is(err, catalog.ErrColumnNotFound):
+		return nil, sqlerr.Wrap(sqlerr.UndefinedColumn, sqlerr.NoPos, err)
+	case errors.Is(err, catalog.ErrInvalidDefinition):
+		return nil, sqlerr.Wrap(sqlerr.InvalidTableDefinition, sqlerr.NoPos, err)
+	}
+	return nil, err
 }
 
 // insert computes, checks and encodes every row before writing any, so a bad row leaves the table unchanged.
@@ -158,7 +234,7 @@ func (e *Engine) insert(st *analyzer.Insert) (*Result, error) {
 }
 
 func (e *Engine) query(st *analyzer.Select) (res *Result, err error) {
-	res = &Result{}
+	res = &Result{Columns: make([]Column, 0, len(st.Output))}
 	for _, out := range st.Output {
 		res.Columns = append(res.Columns, Column{Name: out.Name, Type: out.Expr.Type()})
 	}

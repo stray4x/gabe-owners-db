@@ -208,3 +208,31 @@ func TestOpenPartialPage(t *testing.T) {
 		t.Errorf("Open of a file with a partial page: err = %v, want ErrCorrupt", err)
 	}
 }
+
+func TestDelete(t *testing.T) {
+	fsys := vfs.NewMem()
+	h := mustCreate(t, fsys)
+	var tids []page.TID
+	for _, s := range []string{"a", "b", "c"} {
+		tid, err := h.Insert([]byte(s))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tids = append(tids, tid)
+	}
+	if err := h.Delete(tids[1]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Get(tids[1]); !errors.Is(err, ErrInvalidTID) {
+		t.Errorf("Get of a deleted row: err = %v, want ErrInvalidTID", err)
+	}
+	if err := h.Delete(tids[1]); !errors.Is(err, ErrInvalidTID) {
+		t.Errorf("second Delete: err = %v, want ErrInvalidTID", err)
+	}
+	if err := h.Delete(page.TID{Page: 9}); !errors.Is(err, ErrInvalidTID) {
+		t.Errorf("Delete past the end: err = %v, want ErrInvalidTID", err)
+	}
+	h = mustReopen(t, fsys, h)
+	defer h.Close()
+	checkAgainstModel(t, h, []stored{{tids[0], []byte("a")}, {tids[2], []byte("c")}})
+}

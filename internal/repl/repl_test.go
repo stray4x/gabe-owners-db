@@ -120,7 +120,7 @@ insert into t values (1, 'Ann'),
                      (2, 'Bob');
 select * from t;
 select nmae from t;
-\dt
+\x
 select id from t`, false)
 
 	wantOut := "CREATE TABLE\nINSERT 0 2\n" +
@@ -129,7 +129,7 @@ select id from t`, false)
 	if out != wantOut {
 		t.Errorf("stdout:\n%s\nwant:\n%s", out, wantOut)
 	}
-	wantErr := "ERROR:  column \"nmae\" does not exist\nLINE 1: select nmae from t;\n               ^\ninvalid command \\dt\n"
+	wantErr := "ERROR:  column \"nmae\" does not exist\nLINE 1: select nmae from t;\n               ^\ninvalid command \\x\nTry \\? for help.\n"
 	if errOut != wantErr {
 		t.Errorf("stderr:\n%s\nwant:\n%s", errOut, wantErr)
 	}
@@ -171,8 +171,8 @@ func TestPromptAfterComment(t *testing.T) {
 
 func TestBackslashInsideStatement(t *testing.T) {
 	e := newEngine(t)
-	out, errOut := runScript(t, e, "create table t\n\\dt\n(a int);\nselect a from t\n\\q\n", false)
-	if out != "CREATE TABLE\n" || errOut != "invalid command \\dt\n" {
+	out, errOut := runScript(t, e, "create table t\n\\x\n(a int);\nselect a from t\n\\q\n", false)
+	if out != "CREATE TABLE\n" || errOut != "invalid command \\x\nTry \\? for help.\n" {
 		t.Errorf("stdout %q, stderr %q", out, errOut)
 	}
 }
@@ -183,5 +183,81 @@ func TestCaretAtEndOfInput(t *testing.T) {
 	want := "ERROR:  syntax error at end of input\nLINE 1: select a from\n                     ^\n"
 	if errOut != want {
 		t.Errorf("stderr:\n%s\nwant:\n%s", errOut, want)
+	}
+}
+
+func TestListTables(t *testing.T) {
+	e := newEngine(t)
+	_, errOut := runScript(t, e, "\\dt\n", false)
+	if errOut != "Did not find any tables.\n" {
+		t.Errorf("\\dt on an empty database: stderr %q", errOut)
+	}
+	out, _ := runScript(t, e, "create table users (a int);\ncreate table orders (a int);\n\\dt\n\\d\n", false)
+	list := "List of tables\n  Name\n--------\n orders\n users\n(2 rows)\n\n"
+	if want := "CREATE TABLE\nCREATE TABLE\n" + list + list; out != want {
+		t.Errorf("stdout:\n%s\nwant:\n%s", out, want)
+	}
+}
+
+func TestDescribeTable(t *testing.T) {
+	e := newEngine(t)
+	out, errOut := runScript(t, e, `create table "My Users" (id int not null, name text default 'n/a', gone bool, score float default 1.5);
+alter table "My Users" drop column gone;
+\d "My Users"
+\d nope
+\d gabe_tables
+`, false)
+	want := "CREATE TABLE\nALTER TABLE\n" +
+		`          Table "My Users"` + "\n" +
+		" Column | Type  | Nullable | Default\n" +
+		"--------+-------+----------+---------\n" +
+		" id     | INT   | not null |\n" +
+		" name   | TEXT  |          | 'n/a'\n" +
+		" score  | FLOAT |          | 1.5\n" +
+		"(3 rows)\n\n" +
+		`        Table "gabe_tables"` + "\n" +
+		" Column | Type | Nullable | Default\n" +
+		"--------+------+----------+---------\n" +
+		" relnum | INT  | not null |\n" +
+		" name   | TEXT | not null |\n" +
+		"(2 rows)\n\n"
+	if out != want {
+		t.Errorf("stdout:\n%s\nwant:\n%s", out, want)
+	}
+	if errOut != "Did not find any table named \"nope\".\n" {
+		t.Errorf("stderr = %q", errOut)
+	}
+}
+
+func TestHelp(t *testing.T) {
+	out, _ := runScript(t, newEngine(t), "\\?\n", false)
+	if !strings.Contains(out, `\d NAME`) || !strings.Contains(out, `\q`) {
+		t.Errorf("help = %q", out)
+	}
+}
+
+func TestMultiLineCell(t *testing.T) {
+	var out strings.Builder
+	printResult(&out, &engine.Result{
+		Columns: []engine.Column{{Name: "a", Type: types.Text}, {Name: "b", Type: types.Int}, {Name: "c", Type: types.Text}},
+		Rows:    [][]types.Value{{types.NewText("line1\nline2"), types.NewInt(1), types.NewText("x\ny\nz")}},
+	})
+	want := "" +
+		"   a   | b | c\n" +
+		"-------+---+---\n" +
+		" line1+| 1 | x+\n" +
+		" line2 |   | y+\n" +
+		"       |   | z\n" +
+		"(1 row)\n\n"
+	if out.String() != want {
+		t.Errorf("printed:\n%s\nwant:\n%s", out.String(), want)
+	}
+}
+
+func TestZeroColumns(t *testing.T) {
+	e := newEngine(t)
+	out, _ := runScript(t, e, "create table t (a int);\ninsert into t values (1), (2);\nalter table t drop a;\nselect * from t;\n", false)
+	if !strings.HasSuffix(out, "--\n(2 rows)\n\n") {
+		t.Errorf("stdout %q; a query with no columns prints -- and the row count, as psql does", out)
 	}
 }

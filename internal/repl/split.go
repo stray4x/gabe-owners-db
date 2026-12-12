@@ -60,3 +60,13 @@ func (s *splitter) empty() bool {
 	}
 	return true
 }
+
+// SplitStatements cuts a script into statements the way the shell does, at semicolons outside quotes and comments.
+func SplitStatements(script string) []string {
+	var s splitter
+	stmts := s.add(script + "\n")
+	if !s.empty() {
+		stmts = append(stmts, s.rest())
+	}
+	return stmts
+}

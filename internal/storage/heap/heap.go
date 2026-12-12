@@ -112,6 +112,24 @@ func (h *Heap) Get(tid page.TID) ([]byte, error) {
 	return append([]byte(nil), item...), nil
 }
 
+// Delete removes the item at tid; Get and Scan no longer see it.
+func (h *Heap) Delete(tid page.TID) error {
+	if tid.Page >= h.pages {
+		return fmt.Errorf("%w: %s, the file has %d pages", ErrInvalidTID, tid, h.pages)
+	}
+	if err := page.Read(h.f, tid.Page, h.buf); err != nil {
+		return err
+	}
+	err := h.buf.DeleteItem(int(tid.Slot))
+	if errors.Is(err, page.ErrInvalidSlot) || errors.Is(err, page.ErrUnusedSlot) {
+		return fmt.Errorf("%w: %s", ErrInvalidTID, tid)
+	}
+	if err != nil {
+		return err
+	}
+	return page.Write(h.f, tid.Page, h.buf)
+}
+
 // Sync makes every written page durable.
 func (h *Heap) Sync() error {
 	return h.f.Sync()

@@ -19,6 +19,7 @@ const (
 	InvalidEscapeSequence     Code = "22025"
 	InvalidTextRepresentation Code = "22P02"
 	NotNullViolation          Code = "23502"
+	InsufficientPrivilege     Code = "42501"
 	SyntaxError               Code = "42601"
 	NameTooLong               Code = "42622"
 	DuplicateColumn           Code = "42701"

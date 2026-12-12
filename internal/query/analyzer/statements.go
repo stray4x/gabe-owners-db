@@ -5,15 +5,42 @@ import (
 	"github.com/stray4x/gabe-owners-db/internal/types"
 )
 
-// Statement is an analyzed statement: *CreateTable, *Insert, *Select or *Explain.
+// Statement is an analyzed statement: *CreateTable, *DropTable, *AddColumn, *DropColumn, *RenameColumn, *Insert, *Select or *Explain.
 type Statement interface {
 	analyzed()
 }
 
-// CreateTable is a checked CREATE TABLE, ready for the catalog.
+// CreateTable is a checked CREATE TABLE; Defaults has one entry per column, nil where there is no DEFAULT.
 type CreateTable struct {
+	Name     string
+	Columns  []catalog.Column
+	Defaults []Expr
+}
+
+// DropTable is a checked DROP TABLE; Missing means IF EXISTS found no such table, so nothing is to be done.
+type DropTable struct {
 	Name    string
-	Columns []catalog.Column
+	Missing bool
+}
+
+// AddColumn adds Column to Table; Default, if not nil, is already of the column's type.
+type AddColumn struct {
+	Table   *catalog.Table
+	Column  catalog.Column
+	Default Expr
+}
+
+// DropColumn drops a live column of Table.
+type DropColumn struct {
+	Table  *catalog.Table
+	Column string
+}
+
+// RenameColumn renames a live column of Table.
+type RenameColumn struct {
+	Table   *catalog.Table
+	Column  string
+	NewName string
 }
 
 // Insert holds complete rows: one expression per live column of Table, already of that column's type.
@@ -100,10 +127,14 @@ type Explain struct {
 	Query *Select
 }
 
-func (*CreateTable) analyzed() {}
-func (*Explain) analyzed()     {}
-func (*Insert) analyzed()      {}
-func (*Select) analyzed()      {}
+func (*CreateTable) analyzed()  {}
+func (*DropTable) analyzed()    {}
+func (*AddColumn) analyzed()    {}
+func (*DropColumn) analyzed()   {}
+func (*RenameColumn) analyzed() {}
+func (*Explain) analyzed()      {}
+func (*Insert) analyzed()       {}
+func (*Select) analyzed()       {}
 
 func (e *ColumnExpr) Type() types.Type { return e.T }
 func (e *ConstExpr) Type() types.Type  { return e.Value.Type() }

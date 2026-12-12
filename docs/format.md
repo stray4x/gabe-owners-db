@@ -302,3 +302,15 @@ One row per column of every table, dropped columns included.
 
 Every column except `default_value` is never NULL. The positions of one
 table are 1, 2, … with no gaps.
+
+### Schema changes
+
+- `DROP TABLE` deletes the table's rows from `gabe_tables` and `gabe_columns`,
+  then removes its file. Its relation number is never given out again.
+- `ALTER TABLE ... ADD COLUMN` inserts a `gabe_columns` row at the next
+  position; existing table rows are not touched (see "Rows and schema changes").
+- `DROP COLUMN`, `RENAME COLUMN` replace the column's `gabe_columns` row: the
+  old row is deleted and a new one inserted. A dropped column keeps its name and
+  position, and a new column may reuse its name.
+- A deleted row only marks its slot as unused (offset 0, length 0); its bytes
+  stay in the page until VACUUM compacts it (M4), and the slot is not reused.

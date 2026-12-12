@@ -29,7 +29,7 @@ func (c *Catalog) Table(name string) (*Table, error) {
 // Tables returns every table, the catalog tables included, in the order they were created.
 func (c *Catalog) Tables() ([]*Table, error) {
 	var tables []*Table
-	err := scanRows(c.tables, tablesTable, func(row []types.Value) error {
+	err := scanRows(c.tables, tablesTable, func(_ page.TID, row []types.Value) error {
 		rel, err := relNum(row[0])
 		if err != nil {
 			return err
@@ -53,29 +53,52 @@ func (c *Catalog) insertTable(t *Table) error {
 		return err
 	}
 	for i, col := range t.Columns {
-		def := types.Null(types.Text)
-		if col.Default.Type() == col.Type && !col.Default.IsNull() {
-			def = types.NewText(col.Default.String())
-		}
-		if err := insertRow(c.columns, columnsTable, []types.Value{
-			types.NewInt(int64(t.RelNum)),
-			types.NewInt(int64(i + 1)),
-			types.NewText(col.Name),
-			types.NewInt(int64(col.Type)),
-			types.NewBool(col.NotNull),
-			types.NewBool(col.Dropped),
-			def,
-		}); err != nil {
+		if err := insertRow(c.columns, columnsTable, columnRow(t.RelNum, i+1, col)); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+// columnRow is the gabe_columns row of column col at position pos (from 1) of relation rel.
+func columnRow(rel uint32, pos int, col Column) []types.Value {
+	def := types.Null(types.Text)
+	if col.Default.Type() == col.Type && !col.Default.IsNull() {
+		def = types.NewText(col.Default.String())
+	}
+	return []types.Value{
+		types.NewInt(int64(rel)),
+		types.NewInt(int64(pos)),
+		types.NewText(col.Name),
+		types.NewInt(int64(col.Type)),
+		types.NewBool(col.NotNull),
+		types.NewBool(col.Dropped),
+		def,
+	}
+}
+
+// columnFromRow turns a gabe_columns row back into a Column.
+func columnFromRow(row []types.Value) (Column, error) {
+	n := row[3].Int()
+	typ := types.Type(n)
+	if n < 0 || n > math.MaxUint32 || !typ.Valid() {
+		return Column{}, fmt.Errorf("%w: column %q of relation %d has type %d", ErrCorrupt, row[2].Text(), row[0].Int(), n)
+	}
+	col := Column{Name: row[2].Text(), Type: typ, NotNull: row[4].Bool(), Dropped: row[5].Bool()}
+	if !row[6].IsNull() {
+		def, err := types.Parse(typ, row[6].Text())
+		if err != nil {
+			return Column{}, fmt.Errorf("%w: default of column %q: %v", ErrCorrupt, col.Name, err)
+		}
+		col.Default = def
+	}
+	return col, nil
+}
+
 // findRelNum returns the relation number of the table with this name.
 func (c *Catalog) findRelNum(name string) (uint32, error) {
 	var found uint32
-	err := scanRows(c.tables, tablesTable, func(row []types.Value) error {
+	err := scanRows(c.tables, tablesTable, func(_ page.TID, row []types.Value) error {
 		if found == 0 && row[1].Text() == name {
 			rel, err := relNum(row[0])
 			found = rel
@@ -99,22 +122,13 @@ func (c *Catalog) readColumns(rel uint32) ([]Column, error) {
 		col Column
 	}
 	var found []positioned
-	err := scanRows(c.columns, columnsTable, func(row []types.Value) error {
+	err := scanRows(c.columns, columnsTable, func(_ page.TID, row []types.Value) error {
 		if row[0].Int() != int64(rel) {
 			return nil
 		}
-		n := row[3].Int()
-		typ := types.Type(n)
-		if n < 0 || n > math.MaxUint32 || !typ.Valid() {
-			return fmt.Errorf("%w: column %q of relation %d has type %d", ErrCorrupt, row[2].Text(), rel, n)
-		}
-		col := Column{Name: row[2].Text(), Type: typ, NotNull: row[4].Bool(), Dropped: row[5].Bool()}
-		if !row[6].IsNull() {
-			def, err := types.Parse(typ, row[6].Text())
-			if err != nil {
-				return fmt.Errorf("%w: default of column %q: %v", ErrCorrupt, col.Name, err)
-			}
-			col.Default = def
+		col, err := columnFromRow(row)
+		if err != nil {
+			return err
 		}
 		found = append(found, positioned{row[1].Int(), col})
 		return nil
@@ -145,8 +159,8 @@ func insertRow(h *heap.Heap, t *Table, values []types.Value) error {
 	return err
 }
 
-// scanRows decodes every row of a catalog table and calls f on it; catalog rows never hold NULL where NOT NULL is declared.
-func scanRows(h *heap.Heap, t *Table, f func(row []types.Value) error) error {
+// scanRows decodes every row of a catalog table and calls f with its TID; catalog rows never hold NULL where NOT NULL is declared.
+func scanRows(h *heap.Heap, t *Table, f func(tid page.TID, row []types.Value) error) error {
 	schema := t.Schema()
 	s := h.Scan()
 	for s.Next() {
@@ -159,7 +173,7 @@ func scanRows(h *heap.Heap, t *Table, f func(row []types.Value) error) error {
 				return fmt.Errorf("%w: %s row %s has NULL in %s", ErrCorrupt, t.Name, s.TID(), col.Name)
 			}
 		}
-		if err := f(row); err != nil {
+		if err := f(s.TID(), row); err != nil {
 			return err
 		}
 	}

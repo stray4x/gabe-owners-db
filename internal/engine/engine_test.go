@@ -316,3 +316,110 @@ func TestExplain(t *testing.T) {
 	_, err := e.Exec("explain insert into users values (2)")
 	expectCode(t, err, sqlerr.FeatureNotSupported)
 }
+
+func TestDropTableEngine(t *testing.T) {
+	e := newEngine(t, vfs.NewMem())
+	defer e.Close()
+	mustExec(t, e, "create table t (a int); insert into t values (1)")
+	tags := mustExec(t, e, "drop table t; drop table if exists t")
+	if tags[0].Tag != "DROP TABLE" || tags[1].Tag != "DROP TABLE" {
+		t.Errorf("tags = %s, %s", tags[0].Tag, tags[1].Tag)
+	}
+	_, err := e.Exec("select a from t")
+	expectCode(t, err, sqlerr.UndefinedTable)
+	mustExec(t, e, "create table t (b text)")
+	if got := query(t, e, "select * from t"); got != "b" {
+		t.Errorf("recreated table is not empty:\n%s", got)
+	}
+	_, err = e.Exec("drop table gabe_columns")
+	expectCode(t, err, sqlerr.InsufficientPrivilege)
+}
+
+// TestAddColumnKeepsOldRows is DM-6: old rows read the new column's default without being rewritten.
+func TestAddColumnKeepsOldRows(t *testing.T) {
+	fsys := vfs.NewOS(t.TempDir())
+	e := newEngine(t, fsys)
+	mustExec(t, e, `
+		create table users (id int not null, name text);
+		insert into users values (1, 'Ann'), (2, 'Bob');
+		alter table users add column age int default 18;
+		insert into users (id, name, age) values (3, 'Cy', 40);
+		insert into users (id) values (4);
+		alter table users add column note text;
+	`)
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e = mustOpen(t, fsys)
+	defer e.Close()
+	want := "id|name|age|note\n1|Ann|18|NULL\n2|Bob|18|NULL\n3|Cy|40|NULL\n4|NULL|18|NULL"
+	if got := query(t, e, "select * from users"); got != want {
+		t.Errorf("rows:\n%s\nwant:\n%s", got, want)
+	}
+	if got := query(t, e, "select id from users where age > 20"); got != "id\n3" {
+		t.Errorf("WHERE on the added column:\n%s", got)
+	}
+}
+
+func TestDropAndRenameColumn(t *testing.T) {
+	e := newEngine(t, vfs.NewMem())
+	defer e.Close()
+	mustExec(t, e, `
+		create table t (a int, b text, c int);
+		insert into t values (1, 'x', 10);
+		alter table t drop column b;
+		alter table t rename c to total;
+		insert into t values (2, 20);
+		alter table t add b bool default true;
+	`)
+	if got := query(t, e, "select * from t"); got != "a|total|b\n1|10|t\n2|20|t" {
+		t.Errorf("rows:\n%s", got)
+	}
+	_, err := e.Exec("select c from t")
+	expectCode(t, err, sqlerr.UndefinedColumn)
+	if got := query(t, e, "explain select total from t where b"); got != "QUERY PLAN\nProject (total)\n  -> Filter b\n       -> SeqScan t" {
+		t.Errorf("EXPLAIN:\n%s", got)
+	}
+}
+
+func TestAddNotNullColumn(t *testing.T) {
+	e := newEngine(t, vfs.NewMem())
+	defer e.Close()
+	mustExec(t, e, "create table empty (a int); alter table empty add b int not null")
+	mustExec(t, e, "create table full (a int); insert into full values (1)")
+	_, err := e.Exec("alter table full add b int not null")
+	expectCode(t, err, sqlerr.NotNullViolation)
+	if err != nil && err.Error() != `column "b" of relation "full" contains null values` {
+		t.Errorf("message = %q", err.Error())
+	}
+	mustExec(t, e, "alter table full add b int not null default 7")
+	if got := query(t, e, "select * from full"); got != "a|b\n1|7" {
+		t.Errorf("rows:\n%s", got)
+	}
+	_, err = e.Exec("insert into full (a) values (2), (3)")
+	if err != nil {
+		t.Errorf("insert relying on the default of a NOT NULL column: %v", err)
+	}
+	_, err = e.Exec("insert into empty (a) values (1)")
+	expectCode(t, err, sqlerr.NotNullViolation)
+}
+
+func TestCreateTableDefaults(t *testing.T) {
+	e := newEngine(t, vfs.NewMem())
+	defer e.Close()
+	mustExec(t, e, "create table t (a int, b int default 2 * 21, c text default 'n/a', d float default 1)")
+	mustExec(t, e, "insert into t (a) values (1); insert into t values (2, null, 'x', 0.5)")
+	if got := query(t, e, "select * from t"); got != "a|b|c|d\n1|42|n/a|1\n2|NULL|x|0.5" {
+		t.Errorf("rows:\n%s", got)
+	}
+}
+
+func TestQueryWithoutColumns(t *testing.T) {
+	e := newEngine(t, vfs.NewMem())
+	defer e.Close()
+	mustExec(t, e, "create table t (a int); insert into t values (1); alter table t drop a")
+	res := mustExec(t, e, "select * from t")[0]
+	if res.Columns == nil || len(res.Columns) != 0 || len(res.Rows) != 1 || res.Tag != "SELECT 1" {
+		t.Errorf("result = %+v; a query keeps a non-nil, empty column list", res)
+	}
+}

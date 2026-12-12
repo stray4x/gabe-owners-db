@@ -168,7 +168,7 @@ func TestErrors(t *testing.T) {
 		{"select 12abc from t", `trailing junk after numeric literal at or near "12abc"`, 7},
 		{"select a from t t2", `syntax error at or near "t2"`, 16},
 		{"select # from t", `syntax error at or near "#"`, 7},
-		{"drop table t", `syntax error at or near "drop"`, 0},
+		{"truncate table t", `syntax error at or near "truncate"`, 0},
 	}
 	for _, tt := range tests {
 		_, err := Parse(tt.sql)
@@ -411,6 +411,35 @@ func TestQuoteIdent(t *testing.T) {
 	for name, want := range tests {
 		if got := QuoteIdent(name); got != want {
 			t.Errorf("QuoteIdent(%q) = %s, want %s", name, got, want)
+		}
+	}
+}
+
+func TestDropAndAlter(t *testing.T) {
+	check(t, "drop table t", mustParseOne(t, "drop table t"), &DropTable{Table: Ident{"t", 11}})
+	check(t, "drop table if exists t", mustParseOne(t, "drop table if exists t"), &DropTable{Table: Ident{"t", 21}, IfExists: true})
+	check(t, "alter table t add column a int not null", mustParseOne(t, "alter table t add column a int not null"),
+		&AlterTable{Table: Ident{"t", 12}, Action: &AddColumn{Column: ColumnDef{Name: Ident{"a", 25}, Type: types.Int, NotNull: true}}})
+	check(t, "alter table t drop b", mustParseOne(t, "alter table t drop b"),
+		&AlterTable{Table: Ident{"t", 12}, Action: &DropColumn{Column: Ident{"b", 19}}})
+	check(t, "alter table t rename column b to c", mustParseOne(t, "alter table t rename column b to c"),
+		&AlterTable{Table: Ident{"t", 12}, Action: &RenameColumn{Column: Ident{"b", 28}, NewName: Ident{"c", 33}}})
+
+	add := mustParseOne(t, "alter table t add a int default -5 not null").(*AlterTable).Action.(*AddColumn).Column
+	if !add.NotNull || render(add.Default) != "-5" {
+		t.Errorf("ADD with DEFAULT and NOT NULL = %#v", add)
+	}
+	def := mustParseOne(t, "create table t (a int default 1 + 2, b text null default 'x')").(*CreateTable)
+	if render(def.Columns[0].Default) != "(1 + 2)" || render(def.Columns[1].Default) != "'x'" {
+		t.Errorf("CREATE TABLE defaults = %s, %s", render(def.Columns[0].Default), render(def.Columns[1].Default))
+	}
+
+	for _, bad := range []string{
+		"drop t", "drop table", "drop table if t", "alter table t", "alter table t add", "alter table t rename a b",
+		"alter table t alter column a type int", "create table t (a int default 1 default 2)", "create table t (default int)",
+	} {
+		if _, err := Parse(bad); err == nil {
+			t.Errorf("Parse(%q): no error", bad)
 		}
 	}
 }

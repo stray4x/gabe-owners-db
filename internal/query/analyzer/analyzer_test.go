@@ -493,3 +493,38 @@ func TestDeparseSpecialFloats(t *testing.T) {
 		t.Errorf("Deparse(NaN) = %s", got)
 	}
 }
+
+func TestAlterErrors(t *testing.T) {
+	c := newCatalog(t)
+	tests := []struct {
+		sql  string
+		code sqlerr.Code
+		msg  string
+	}{
+		{"drop table nope", sqlerr.UndefinedTable, `relation "nope" does not exist`},
+		{"drop table gabe_tables", sqlerr.InsufficientPrivilege, `permission denied: "gabe_tables" is a system catalog`},
+		{"alter table gabe_columns drop name", sqlerr.InsufficientPrivilege, `permission denied: "gabe_columns" is a system catalog`},
+		{"alter table users add name text", sqlerr.DuplicateColumn, `column "name" of relation "users" already exists`},
+		{"alter table users drop old", sqlerr.UndefinedColumn, `column "old" of relation "users" does not exist`},
+		{"alter table users rename nope to x", sqlerr.UndefinedColumn, `column "nope" of relation "users" does not exist`},
+		{"alter table users rename id to name", sqlerr.DuplicateColumn, `column "name" of relation "users" already exists`},
+		{"alter table users add x int default 'abc'", sqlerr.InvalidTextRepresentation, `invalid input syntax for type INT: "abc"`},
+		{"alter table users add x int default id", sqlerr.FeatureNotSupported, "cannot use column reference in DEFAULT expression"},
+		{"create table d (a int, b int default 1 + -a)", sqlerr.FeatureNotSupported, "cannot use column reference in DEFAULT expression"},
+		{"create table d (a int, b bool default 1 in (2, a))", sqlerr.FeatureNotSupported, "cannot use column reference in DEFAULT expression"},
+		{"create table t (a bool default 1)", sqlerr.DatatypeMismatch, `column "a" is of type BOOL but expression is of type INT`},
+	}
+	for _, tt := range tests {
+		_, err := analyze(t, c, tt.sql)
+		var serr *sqlerr.Error
+		if !errors.As(err, &serr) || serr.Code != tt.code || serr.Msg != tt.msg {
+			t.Errorf("%s\n got  %s\n want %s %q", tt.sql, describeErr(err), tt.code, tt.msg)
+		}
+	}
+	if st := mustAnalyze(t, c, "drop table if exists nope").(*DropTable); !st.Missing {
+		t.Error("DROP TABLE IF EXISTS of a missing table is not marked Missing")
+	}
+	if _, err := analyze(t, c, "drop table if exists gabe_tables"); err == nil {
+		t.Error("DROP TABLE IF EXISTS gabe_tables: no error")
+	}
+}
