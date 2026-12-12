@@ -1,8 +1,9 @@
 # Architecture
 
-The layers of the database and the structure of the repository. The layer
-diagram is the target design; the repository tree lists only what exists and
-is updated together with the code.
+The layers of the database, how its packages depend on each other, and the
+structure of the repository. The layer diagram is the target design; the
+package dependencies and the repository tree describe only what exists and are
+updated together with the code.
 
 ## Layers
 
@@ -60,4 +61,31 @@ gabe-owners-db/
 ├── go.sum
 ├── Makefile               build, run, test, fmt, vet, check (same as CI), test-long, update-golden, clean
 └── README.md              project overview
+```
+
+## Package dependencies
+
+Who imports whom inside the module, as `go list` reports it.
+
+The diagram keeps only the edges that are not implied by others: an arrow
+`A → B` means A imports B, and A may also import anything below B. Read it
+top-down as the path of a query: the binary starts the shell, the shell calls
+the engine, and so on down to the files.
+
+```mermaid
+graph TD
+    gabedb["cmd/gabedb"] --> repl
+    repl --> engine
+    engine --> planner["query/planner"]
+    planner --> executor["query/executor"]
+    executor --> analyzer["query/analyzer"]
+    analyzer --> catalog
+    analyzer --> parser["query/parser"]
+    parser --> sqlerr
+    catalog --> heap["storage/heap"]
+    catalog --> tuple["storage/tuple"]
+    heap --> page["storage/page"]
+    page --> vfs["storage/vfs"]
+    tuple --> types
+    sqlerr --> types
 ```
