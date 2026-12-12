@@ -3,6 +3,7 @@ package analyzer
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -474,5 +475,21 @@ func TestExplainOnlySelect(t *testing.T) {
 	}
 	if _, err := analyze(t, c, "explain select nope from users"); err == nil {
 		t.Error("EXPLAIN of a query with an unknown column: no error")
+	}
+}
+
+func TestDeparseSpecialFloats(t *testing.T) {
+	tests := map[float64]string{
+		math.Inf(1):  "'Infinity'::FLOAT",
+		math.Inf(-1): "'-Infinity'::FLOAT",
+		-2.5:         "-2.5",
+	}
+	for f, want := range tests {
+		if got := Deparse(&ConstExpr{Value: types.NewFloat(f)}); got != want {
+			t.Errorf("Deparse(%v) = %s, want %s", f, got, want)
+		}
+	}
+	if got := Deparse(&ConstExpr{Value: types.NewFloat(math.NaN())}); got != "'NaN'::FLOAT" {
+		t.Errorf("Deparse(NaN) = %s", got)
 	}
 }

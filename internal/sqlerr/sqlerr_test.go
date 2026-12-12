@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+
+	"github.com/stray4x/gabe-owners-db/internal/types"
 )
 
 func TestNew(t *testing.T) {
@@ -31,5 +33,27 @@ func TestFrom(t *testing.T) {
 	}
 	if got := From(errors.New("plain")); got.Code != InternalError || got.Pos != NoPos {
 		t.Errorf("From of a plain error = %+v, want an internal error", got)
+	}
+}
+
+func TestFromValue(t *testing.T) {
+	_, rangeErr := types.Parse(types.Int, "99999999999999999999")
+	_, syntaxErr := types.Parse(types.Int, "abc")
+	other := errors.New("something else")
+	tests := []struct {
+		err  error
+		code Code
+	}{
+		{rangeErr, NumericValueOutOfRange},
+		{syntaxErr, InvalidTextRepresentation},
+	}
+	for _, tt := range tests {
+		var serr *Error
+		if got := FromValue(tt.err, 7); !errors.As(got, &serr) || serr.Code != tt.code || serr.Pos != 7 || !errors.Is(got, tt.err) {
+			t.Errorf("FromValue(%v) = %v, want code %s at 7 wrapping the cause", tt.err, got, tt.code)
+		}
+	}
+	if got := FromValue(other, 7); got != other {
+		t.Errorf("FromValue of an unrelated error = %v, want it unchanged", got)
 	}
 }

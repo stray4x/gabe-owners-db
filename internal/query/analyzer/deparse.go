@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"math"
 	"strings"
 
 	"github.com/stray4x/gabe-owners-db/internal/query/parser"
@@ -48,6 +49,9 @@ func literal(v types.Value) string {
 		return "true"
 	case v.Type() == types.Bool:
 		return "false"
+	case v.Type() == types.Float && (math.IsNaN(v.Float()) || math.IsInf(v.Float(), 0)):
+		// NaN and Infinity have no literal of their own, so they are written as text cast to FLOAT.
+		return "'" + v.String() + "'::FLOAT"
 	}
 	return v.String()
 }

@@ -4,6 +4,8 @@ package sqlerr
 import (
 	"errors"
 	"fmt"
+
+	"github.com/stray4x/gabe-owners-db/internal/types"
 )
 
 // Code is a five-character SQLSTATE code, as listed in PostgreSQL's errcodes.txt.
@@ -56,6 +58,17 @@ func New(code Code, pos int, format string, args ...any) *Error {
 // Wrap returns an error with code that keeps err as its cause.
 func Wrap(code Code, pos int, err error) *Error {
 	return &Error{Code: code, Pos: pos, Msg: err.Error(), Err: err}
+}
+
+// FromValue gives an error of Parse or Cast its SQLSTATE: 22003 when out of range, 22P02 for bad input, other errors unchanged.
+func FromValue(err error, pos int) error {
+	switch {
+	case errors.Is(err, types.ErrOutOfRange):
+		return &Error{Code: NumericValueOutOfRange, Pos: pos, Msg: err.Error(), Err: err}
+	case errors.Is(err, types.ErrInvalidSyntax):
+		return &Error{Code: InvalidTextRepresentation, Pos: pos, Msg: err.Error(), Err: err}
+	}
+	return err
 }
 
 // From returns err as an *Error, turning any other error into an internal error.

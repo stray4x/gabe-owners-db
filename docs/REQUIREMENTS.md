@@ -146,6 +146,23 @@ than Linux.
 
 Any of these may move into scope later, but only by editing this document.
 
+## Known differences from PostgreSQL
+
+Deliberate differences, kept so the type system stays small. Differential
+tests (NF-4) must avoid or account for them.
+
+- `INT`, and its synonyms `INTEGER` and `INT8`, is always 64-bit; in PostgreSQL
+  `INTEGER` is 32-bit.
+- A literal with a decimal point or an exponent is a `FLOAT` (`float8`); in
+  PostgreSQL it is a `NUMERIC`. Consequences: `5.5 % 2` is an error (there is
+  no `%` for `FLOAT`, PostgreSQL gives 1.5); `1.50` stored in a `TEXT` column
+  becomes `'1.5'` (PostgreSQL keeps `'1.50'`); `7 / 2.0` prints `3.5`
+  (PostgreSQL prints `3.5000000000000000`).
+- An integer literal outside the 64-bit range is an error; in PostgreSQL it
+  becomes a `NUMERIC`.
+- `AVG` returns `FLOAT`; for integers PostgreSQL returns `NUMERIC` (SQL-8).
+- Text is compared byte by byte, as PostgreSQL does only with `--locale=C`.
+
 ## Milestones
 
 Each milestone ends with a demo that must pass before the next one starts.

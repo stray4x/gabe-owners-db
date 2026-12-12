@@ -1,7 +1,6 @@
 package executor
 
 import (
-	"errors"
 	"fmt"
 	"math"
 
@@ -26,13 +25,10 @@ func Eval(e analyzer.Expr, row Row) (types.Value, error) {
 			return types.Value{}, err
 		}
 		out, err := types.Cast(v, e.T, e.Rounding)
-		if errors.Is(err, types.ErrOutOfRange) {
-			return types.Value{}, sqlerr.New(sqlerr.NumericValueOutOfRange, sqlerr.NoPos, "%v", err)
+		if err != nil {
+			return types.Value{}, sqlerr.FromValue(err, sqlerr.NoPos)
 		}
-		if errors.Is(err, types.ErrInvalidSyntax) {
-			return types.Value{}, sqlerr.New(sqlerr.InvalidTextRepresentation, sqlerr.NoPos, "%v", err)
-		}
-		return out, err
+		return out, nil
 	case *analyzer.IsNullExpr:
 		v, err := Eval(e.Expr, row)
 		if err != nil {

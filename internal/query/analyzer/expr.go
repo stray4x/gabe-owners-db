@@ -1,8 +1,6 @@
 package analyzer
 
 import (
-	"errors"
-
 	"github.com/stray4x/gabe-owners-db/internal/catalog"
 	"github.com/stray4x/gabe-owners-db/internal/query/parser"
 	"github.com/stray4x/gabe-owners-db/internal/sqlerr"
@@ -201,7 +199,7 @@ func resolveUnknown(c *ConstExpr, t types.Type) (Expr, error) {
 	}
 	v, err := types.Parse(t, c.Value.Text())
 	if err != nil {
-		return nil, typesError(err, c.Pos)
+		return nil, sqlerr.FromValue(err, c.Pos)
 	}
 	return &ConstExpr{Value: v, Pos: c.Pos}, nil
 }
@@ -214,17 +212,9 @@ func cast(e Expr, t types.Type, r types.Rounding) (Expr, error) {
 	}
 	v, err := types.Cast(c.Value, t, r)
 	if err != nil {
-		return nil, typesError(err, c.Pos)
+		return nil, sqlerr.FromValue(err, c.Pos)
 	}
 	return &ConstExpr{Value: v, Pos: c.Pos}, nil
-}
-
-// typesError gives an error of the types package its SQLSTATE: 22003 when out of range, otherwise 22P02.
-func typesError(err error, pos int) error {
-	if errors.Is(err, types.ErrOutOfRange) {
-		return sqlerr.New(sqlerr.NumericValueOutOfRange, pos, "%v", err)
-	}
-	return sqlerr.New(sqlerr.InvalidTextRepresentation, pos, "%v", err)
 }
 
 // readsFloatColumn reports whether e reads a FLOAT column, which makes it a float8 value in PostgreSQL rather than a numeric.
