@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -53,15 +54,19 @@ func mustAnalyze(t *testing.T, c *catalog.Catalog, sql string) Statement {
 	return st
 }
 
-// rowString prints values as "1|Ann|NULL", with the type of every value checked against want.
-func rowString(t *testing.T, row []types.Value, want []types.Type) string {
+// rowString prints a row of constants as "1|Ann|NULL", with the type of every value checked against want.
+func rowString(t *testing.T, row []Expr, want []types.Type) string {
 	t.Helper()
 	var parts []string
-	for i, v := range row {
-		if v.Type() != want[i] {
-			t.Errorf("value %d has type %s, want %s", i, v.Type(), want[i])
+	for i, e := range row {
+		c, ok := e.(*ConstExpr)
+		if !ok {
+			t.Fatalf("value %d is %T, want a constant", i, e)
 		}
-		parts = append(parts, v.String())
+		if c.Unknown || c.Value.Type() != want[i] {
+			t.Errorf("value %d has type %s (unknown %v), want %s", i, c.Value.Type(), c.Unknown, want[i])
+		}
+		parts = append(parts, c.Value.String())
 	}
 	return strings.Join(parts, "|")
 }
@@ -146,7 +151,6 @@ func TestErrors(t *testing.T) {
 		{"insert into users (id, name) values (1)", sqlerr.SyntaxError, "INSERT has more target columns than expressions", 23},
 		{"insert into users (id) values (1, 2)", sqlerr.SyntaxError, "INSERT has more expressions than target columns", 34},
 		{"insert into users (id) values (1), (2, 3)", sqlerr.SyntaxError, "VALUES lists must all be the same length", 36},
-		{"insert into users (id) values (1.5)", sqlerr.DatatypeMismatch, `column "id" is of type INT but expression is of type FLOAT`, 31},
 		{"insert into users (id) values (true)", sqlerr.DatatypeMismatch, `column "id" is of type INT but expression is of type BOOL`, 31},
 		{"insert into users (id) values ('abc')", sqlerr.InvalidTextRepresentation, `invalid input syntax for type INT: "abc"`, 31},
 		{"insert into users (id) values (id)", sqlerr.UndefinedColumn, `column "id" does not exist`, 31},
@@ -183,5 +187,292 @@ func TestCorruptCatalog(t *testing.T) {
 	var serr *sqlerr.Error
 	if !errors.As(err, &serr) || serr.Code != sqlerr.DataCorrupted || !errors.Is(err, catalog.ErrCorrupt) {
 		t.Errorf("err = %v, want XX001 wrapping catalog.ErrCorrupt", err)
+	}
+}
+
+// describe prints an analyzed expression with the type of every node, such as "(id:INT + 1.0:FLOAT):FLOAT".
+func describe(e Expr) string {
+	switch e := e.(type) {
+	case *ColumnExpr:
+		return e.Name + ":" + e.T.String()
+	case *ConstExpr:
+		if e.Value.IsNull() {
+			return "NULL:" + e.Value.Type().String()
+		}
+		return e.Value.String() + ":" + e.Value.Type().String()
+	case *CastExpr:
+		return "cast(" + describe(e.Expr) + "):" + e.T.String()
+	case *BinaryExpr:
+		return "(" + describe(e.Left) + " " + e.Op + " " + describe(e.Right) + "):" + e.T.String()
+	case *UnaryExpr:
+		return "(" + e.Op + " " + describe(e.Expr) + "):" + e.T.String()
+	case *IsNullExpr:
+		if e.Not {
+			return "(" + describe(e.Expr) + " IS NOT NULL)"
+		}
+		return "(" + describe(e.Expr) + " IS NULL)"
+	case *InExpr:
+		var items []string
+		for _, x := range e.List {
+			items = append(items, describe(x))
+		}
+		op := " IN "
+		if e.Not {
+			op = " NOT IN "
+		}
+		return "(" + describe(e.Expr) + op + "[" + strings.Join(items, ", ") + "])"
+	case *LikeExpr:
+		op := " LIKE "
+		if e.Not {
+			op = " NOT LIKE "
+		}
+		return "(" + describe(e.Expr) + op + describe(e.Pattern) + ")"
+	}
+	return "?"
+}
+
+func TestInAndLikeTypes(t *testing.T) {
+	c := newCatalog(t)
+	tests := map[string]string{
+		"id in (1, 2)":       "(id:INT IN [1:INT, 2:INT])",
+		"id in (1, 2.5)":     "(cast(id:INT):FLOAT IN [1:FLOAT, 2.5:FLOAT])",
+		"id in ('3', null)":  "(id:INT IN [3:INT, NULL:INT])",
+		"score not in (1)":   "(score:FLOAT NOT IN [1:FLOAT])",
+		"'a' in ('a', 'b')":  "(a:TEXT IN [a:TEXT, b:TEXT])",
+		"name like 'A%'":     "(name:TEXT LIKE A%:TEXT)",
+		"name not like name": "(name:TEXT NOT LIKE name:TEXT)",
+		"null like 'x'":      "(NULL:TEXT LIKE x:TEXT)",
+	}
+	for expr, want := range tests {
+		st := mustAnalyze(t, c, "select "+expr+" from users").(*Select)
+		if got := describe(st.Output[0].Expr); got != want {
+			t.Errorf("%s\n got  %s\n want %s", expr, got, want)
+		}
+	}
+	errs := []struct {
+		sql  string
+		code sqlerr.Code
+		msg  string
+	}{
+		{"select name in (1, 2) from users", sqlerr.UndefinedFunction, "operator does not exist: TEXT = INT"},
+		{"select id in ('a') from users", sqlerr.InvalidTextRepresentation, `invalid input syntax for type INT: "a"`},
+		{"select id like '1%' from users", sqlerr.UndefinedFunction, "operator does not exist: INT LIKE TEXT"},
+		{"select name like 1 from users", sqlerr.UndefinedFunction, "operator does not exist: TEXT LIKE INT"},
+	}
+	for _, tt := range errs {
+		_, err := analyze(t, c, tt.sql)
+		var serr *sqlerr.Error
+		if !errors.As(err, &serr) || serr.Code != tt.code || serr.Msg != tt.msg {
+			t.Errorf("%s\n got  %s\n want %s %q", tt.sql, describeErr(err), tt.code, tt.msg)
+		}
+	}
+}
+
+func TestExpressionTypes(t *testing.T) {
+	c := newCatalog(t)
+	tests := map[string]string{
+		"id + 1":                  "(id:INT + 1:INT):INT",
+		"id + 1.5":                "(cast(id:INT):FLOAT + 1.5:FLOAT):FLOAT",
+		"score * 2":               "(score:FLOAT * 2:FLOAT):FLOAT",
+		"id / 2":                  "(id:INT / 2:INT):INT",
+		"id % 2":                  "(id:INT % 2:INT):INT",
+		"-id":                     "(- id:INT):INT",
+		"+score":                  "score:FLOAT",
+		"name = 'x'":              "(name:TEXT = x:TEXT):BOOL",
+		"id = '5'":                "(id:INT = 5:INT):BOOL",
+		"'5' < id":                "(5:INT < id:INT):BOOL",
+		"id > score":              "(cast(id:INT):FLOAT > score:FLOAT):BOOL",
+		"id = null":               "(id:INT = NULL:INT):BOOL",
+		"null = null":             "(NULL:TEXT = NULL:TEXT):BOOL",
+		"name is null":            "(name:TEXT IS NULL)",
+		"null is not null":        "(NULL:TEXT IS NOT NULL)",
+		"not (id = 1)":            "(NOT (id:INT = 1:INT):BOOL):BOOL",
+		"id = 1 and 't'":          "((id:INT = 1:INT):BOOL AND t:BOOL):BOOL",
+		"id = 1 or null":          "((id:INT = 1:INT):BOOL OR NULL:BOOL):BOOL",
+		"true <> false":           "(t:BOOL <> f:BOOL):BOOL",
+		"'abc'":                   "abc:TEXT",
+		"null":                    "NULL:TEXT",
+		"id * 2 + score / 4 >= 1": "((cast((id:INT * 2:INT):INT):FLOAT + (score:FLOAT / 4:FLOAT):FLOAT):FLOAT >= 1:FLOAT):BOOL",
+	}
+	for expr, want := range tests {
+		st := mustAnalyze(t, c, "select "+expr+" from users").(*Select)
+		if got := describe(st.Output[0].Expr); got != want {
+			t.Errorf("%s\n got  %s\n want %s", expr, got, want)
+		}
+	}
+}
+
+func TestOutputNames(t *testing.T) {
+	c := newCatalog(t)
+	st := mustAnalyze(t, c, "select id, id + 1, -id, id + 1 as next from users").(*Select)
+	var names []string
+	for _, out := range st.Output {
+		names = append(names, out.Name)
+	}
+	if got := strings.Join(names, ","); got != "id,?column?,?column?,next" {
+		t.Errorf("output names = %s", got)
+	}
+}
+
+func TestWhere(t *testing.T) {
+	c := newCatalog(t)
+	st := mustAnalyze(t, c, "select id from users where score > 1 and name is not null").(*Select)
+	if got := describe(st.Where); got != "((score:FLOAT > 1:FLOAT):BOOL AND (name:TEXT IS NOT NULL)):BOOL" {
+		t.Errorf("WHERE = %s", got)
+	}
+	for _, where := range []string{"null", "'yes'", "true"} {
+		st := mustAnalyze(t, c, "select id from users where "+where).(*Select)
+		if st.Where.Type() != types.Bool {
+			t.Errorf("WHERE %s has type %s", where, st.Where.Type())
+		}
+	}
+	if st := mustAnalyze(t, c, "select id from users").(*Select); st.Where != nil {
+		t.Error("no WHERE, but Where is set")
+	}
+}
+
+func TestInsertExpressions(t *testing.T) {
+	c := newCatalog(t)
+	st := mustAnalyze(t, c, "insert into users values (2 * 3, 'x', 1 + 1)").(*Insert)
+	got := describe(st.Rows[0][0]) + " | " + describe(st.Rows[0][2])
+	if want := "(2:INT * 3:INT):INT | cast((1:INT + 1:INT):INT):FLOAT"; got != want {
+		t.Errorf("row = %s, want %s", got, want)
+	}
+}
+
+func TestExpressionErrors(t *testing.T) {
+	c := newCatalog(t)
+	tests := []struct {
+		sql  string
+		code sqlerr.Code
+		msg  string
+		pos  int
+	}{
+		{"select name + 1 from users", sqlerr.UndefinedFunction, "operator does not exist: TEXT + INT", 12},
+		{"select score % 2 from users", sqlerr.UndefinedFunction, "operator does not exist: FLOAT % INT", 13},
+		{"select name < 5 from users", sqlerr.UndefinedFunction, "operator does not exist: TEXT < INT", 12},
+		{"select true + 1 from users", sqlerr.UndefinedFunction, "operator does not exist: BOOL + INT", 12},
+		{"select -name from users", sqlerr.UndefinedFunction, "operator does not exist: - TEXT", 7},
+		{"select 'a' + 'b' from users", sqlerr.UndefinedFunction, "operator does not exist: TEXT + TEXT", 11},
+		{"select id and true from users", sqlerr.DatatypeMismatch, "argument of AND must be type BOOL, not type INT", 7},
+		{"select not 5 from users", sqlerr.DatatypeMismatch, "argument of NOT must be type BOOL, not type INT", 11},
+		{"select id from users where id", sqlerr.DatatypeMismatch, "argument of WHERE must be type BOOL, not type INT", 27},
+		{"select id from users where id = 'abc'", sqlerr.InvalidTextRepresentation, `invalid input syntax for type INT: "abc"`, 32},
+		{"select id from users where nope > 1", sqlerr.UndefinedColumn, `column "nope" does not exist`, 27},
+	}
+	for _, tt := range tests {
+		_, err := analyze(t, c, tt.sql)
+		var serr *sqlerr.Error
+		if !errors.As(err, &serr) || serr.Code != tt.code || serr.Msg != tt.msg || serr.Pos != tt.pos {
+			t.Errorf("%s\n got  %v\n want %s %q at %d", tt.sql, describeErr(err), tt.code, tt.msg, tt.pos)
+		}
+	}
+}
+
+func describeErr(err error) string {
+	var serr *sqlerr.Error
+	if errors.As(err, &serr) {
+		return fmt.Sprintf("%s %q at %d", serr.Code, serr.Msg, serr.Pos)
+	}
+	return fmt.Sprintf("non-SQL error: %v", err)
+}
+
+func TestAssignmentCasts(t *testing.T) {
+	c := newCatalog(t)
+	if _, err := c.CreateTable("m", []catalog.Column{{Name: "n", Type: types.Int}, {Name: "s", Type: types.Text}}); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		sql  string
+		want string
+	}{
+		{"insert into m values (2.5, 42)", "3:INT | 42:TEXT"},
+		{"insert into m values (-2.5, 1.5)", "-3:INT | 1.5:TEXT"},
+		{"insert into m values (3.49, true)", "3:INT | true:TEXT"},
+		{"insert into m values (1e3, false)", "1000:INT | false:TEXT"},
+		{"insert into m values (1 + 1.5, 2 * 3)", "cast((1:FLOAT + 1.5:FLOAT):FLOAT):INT | cast((2:INT * 3:INT):INT):TEXT"},
+		{"insert into m values (null, null)", "NULL:INT | NULL:TEXT"},
+	}
+	for _, tt := range tests {
+		st := mustAnalyze(t, c, tt.sql).(*Insert)
+		got := describe(st.Rows[0][0]) + " | " + describe(st.Rows[0][1])
+		if got != tt.want {
+			t.Errorf("%s\n got  %s\n want %s", tt.sql, got, tt.want)
+		}
+	}
+	cast := mustAnalyze(t, c, "insert into m values (1 + 1.5, 'x')").(*Insert).Rows[0][0].(*CastExpr)
+	if cast.Rounding != types.HalfAwayFromZero {
+		t.Error("an expression of FLOAT literals must round like a numeric, half away from zero")
+	}
+}
+
+func TestReadsFloatColumn(t *testing.T) {
+	score := &ColumnExpr{Name: "score", T: types.Float}
+	id := &ColumnExpr{Name: "id", T: types.Int}
+	if !readsFloatColumn(&BinaryExpr{Op: "*", Left: score, Right: &ConstExpr{Value: types.NewFloat(2)}, T: types.Float}) {
+		t.Error("score * 2 reads a FLOAT column")
+	}
+	if readsFloatColumn(&BinaryExpr{Op: "+", Left: &CastExpr{Expr: id, T: types.Float}, Right: &ConstExpr{Value: types.NewFloat(0.5)}, T: types.Float}) {
+		t.Error("id + 0.5 reads no FLOAT column: it is a numeric in PostgreSQL")
+	}
+}
+
+func TestAssignmentCastErrors(t *testing.T) {
+	c := newCatalog(t)
+	tests := []struct {
+		sql  string
+		code sqlerr.Code
+		msg  string
+	}{
+		{"insert into users (id) values (1e19)", sqlerr.NumericValueOutOfRange, "INT out of range"},
+		{"insert into users (id) values ('99999999999999999999')", sqlerr.NumericValueOutOfRange, `value "99999999999999999999" is out of range for type INT`},
+		{"insert into users (score) values ('1e-400')", sqlerr.NumericValueOutOfRange, `"1e-400" is out of range for type FLOAT`},
+		{"insert into users (score) values ('1_000')", sqlerr.InvalidTextRepresentation, `invalid input syntax for type FLOAT: "1_000"`},
+		{"insert into users (id) values (true)", sqlerr.DatatypeMismatch, `column "id" is of type INT but expression is of type BOOL`},
+	}
+	for _, tt := range tests {
+		_, err := analyze(t, c, tt.sql)
+		var serr *sqlerr.Error
+		if !errors.As(err, &serr) || serr.Code != tt.code || serr.Msg != tt.msg {
+			t.Errorf("%s\n got  %s\n want %s %q", tt.sql, describeErr(err), tt.code, tt.msg)
+		}
+	}
+}
+
+func TestDeparse(t *testing.T) {
+	c := newCatalog(t)
+	if _, err := c.CreateTable("q", []catalog.Column{{Name: "Mixed Case", Type: types.Text}, {Name: "n", Type: types.Int}}); err != nil {
+		t.Fatal(err)
+	}
+	tests := map[string]string{
+		`select n + 1.5 from q`:                    "(n::FLOAT + 1.5)",
+		`select -n * 2 from q`:                     "((- n) * 2)",
+		`select "Mixed Case" like 'it''s%' from q`: `("Mixed Case" LIKE 'it''s%')`,
+		`select n not in (1, null) from q`:         "(n NOT IN (1, NULL))",
+		`select not (n is not null) from q`:        "(NOT (n IS NOT NULL))",
+		`select n = 1 or true and false from q`:    "((n = 1) OR (true AND false))",
+		`select 'x' from q`:                        "'x'",
+		`select null from q`:                       "NULL",
+	}
+	for sql, want := range tests {
+		st := mustAnalyze(t, c, sql).(*Select)
+		if got := Deparse(st.Output[0].Expr); got != want {
+			t.Errorf("%s\n got  %s\n want %s", sql, got, want)
+		}
+	}
+}
+
+func TestExplainOnlySelect(t *testing.T) {
+	c := newCatalog(t)
+	if st, ok := mustAnalyze(t, c, "explain select id from users").(*Explain); !ok || st.Query.Table.Name != "users" {
+		t.Errorf("EXPLAIN SELECT analyzed as %#v", st)
+	}
+	_, err := analyze(t, c, "explain insert into users values (1)")
+	var serr *sqlerr.Error
+	if !errors.As(err, &serr) || serr.Code != sqlerr.FeatureNotSupported || serr.Pos != 8 {
+		t.Errorf("EXPLAIN INSERT: %s, want 0A000 at 8", describeErr(err))
+	}
+	if _, err := analyze(t, c, "explain select nope from users"); err == nil {
+		t.Error("EXPLAIN of a query with an unknown column: no error")
 	}
 }

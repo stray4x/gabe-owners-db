@@ -93,6 +93,8 @@ func (e *Engine) exec(st parser.Statement) (*Result, error) {
 		return e.insert(st)
 	case *analyzer.Select:
 		return e.query(st)
+	case *analyzer.Explain:
+		return explain(st, e.cat), nil
 	}
 	return nil, fmt.Errorf("engine: unsupported statement %T", analyzed)
 }
@@ -110,12 +112,20 @@ func (e *Engine) createTable(st *analyzer.CreateTable) (*Result, error) {
 	return &Result{Tag: "CREATE TABLE"}, nil
 }
 
-// insert checks and encodes every row before writing any, so a bad row leaves the table unchanged.
+// insert computes, checks and encodes every row before writing any, so a bad row leaves the table unchanged.
 func (e *Engine) insert(st *analyzer.Insert) (*Result, error) {
 	live := st.Table.Live()
 	schema := st.Table.Schema()
 	encoded := make([][]byte, len(st.Rows))
-	for i, row := range st.Rows {
+	for i, exprs := range st.Rows {
+		row := make([]types.Value, len(exprs))
+		for j, e := range exprs {
+			v, err := executor.Eval(e, nil)
+			if err != nil {
+				return nil, err
+			}
+			row[j] = v
+		}
 		for j, col := range live {
 			if col.NotNull && row[j].IsNull() {
 				return nil, sqlerr.New(sqlerr.NotNullViolation, sqlerr.NoPos,
@@ -173,6 +183,15 @@ func (e *Engine) query(st *analyzer.Select) (res *Result, err error) {
 	}
 	res.Tag = fmt.Sprintf("SELECT %d", len(res.Rows))
 	return res, nil
+}
+
+// explain returns the plan of a query as rows of one TEXT column, QUERY PLAN, without running it.
+func explain(st *analyzer.Explain, heaps executor.HeapOpener) *Result {
+	res := &Result{Tag: "EXPLAIN", Columns: []Column{{Name: "QUERY PLAN", Type: types.Text}}}
+	for _, line := range executor.Explain(planner.PlanSelect(st.Query, heaps)) {
+		res.Rows = append(res.Rows, []types.Value{types.NewText(line)})
+	}
+	return res
 }
 
 var _ executor.HeapOpener = (*catalog.Catalog)(nil)

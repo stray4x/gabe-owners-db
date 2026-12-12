@@ -216,3 +216,201 @@ func FuzzParse(f *testing.F) {
 		}
 	})
 }
+
+// render prints an expression fully parenthesized, so the tests can see how it was grouped.
+func render(e Expr) string {
+	switch e := e.(type) {
+	case *Literal:
+		if e.Value.Type() == types.Text {
+			return "'" + e.Value.Text() + "'"
+		}
+		return e.Value.String()
+	case *NullLiteral:
+		return "NULL"
+	case *ColumnRef:
+		return e.Name
+	case *BinaryExpr:
+		return "(" + render(e.Left) + " " + e.Op + " " + render(e.Right) + ")"
+	case *UnaryExpr:
+		return "(" + e.Op + " " + render(e.Expr) + ")"
+	case *IsNullExpr:
+		if e.Not {
+			return "(" + render(e.Expr) + " IS NOT NULL)"
+		}
+		return "(" + render(e.Expr) + " IS NULL)"
+	case *InExpr:
+		var items []string
+		for _, x := range e.List {
+			items = append(items, render(x))
+		}
+		return "(" + render(e.Expr) + notWord(e.Not) + " IN [" + strings.Join(items, ", ") + "])"
+	case *LikeExpr:
+		return "(" + render(e.Expr) + notWord(e.Not) + " LIKE " + render(e.Pattern) + ")"
+	}
+	return "?"
+}
+
+func notWord(not bool) string {
+	if not {
+		return " NOT"
+	}
+	return ""
+}
+
+func TestInAndLike(t *testing.T) {
+	tests := map[string]string{
+		"a in (1, 2, 3)":          "(a IN [1, 2, 3])",
+		"a not in (1)":            "(a NOT IN [1])",
+		"a + 1 in (2, b * 3)":     "((a + 1) IN [2, (b * 3)])",
+		"a like 'x%'":             "(a LIKE 'x%')",
+		"not a like 'b'":          "(NOT (a LIKE 'b'))",
+		"a = b like c":            "(a = (b LIKE c))",
+		"a like b = true":         "((a LIKE b) = t)",
+		"a in (1) and b like 'c'": "((a IN [1]) AND (b LIKE 'c'))",
+		"a in (1) is null":        "((a IN [1]) IS NULL)",
+	}
+	for expr, want := range tests {
+		st := mustParseOne(t, "select "+expr+" from t").(*Select)
+		if got := render(st.Items[0].Expr); got != want {
+			t.Errorf("%s parsed as %s, want %s", expr, got, want)
+		}
+	}
+	for _, bad := range []string{
+		"select a in () from t",
+		"select a in 1 from t",
+		"select a like b like c from t",
+		"select a in (1) in (2) from t",
+		"select a not from t",
+		"select a in (select b from t) from t",
+	} {
+		if _, err := Parse(bad); err == nil {
+			t.Errorf("Parse(%q): no error", bad)
+		}
+	}
+}
+
+func TestPrecedence(t *testing.T) {
+	tests := map[string]string{
+		"a + b * c":                   "(a + (b * c))",
+		"a - b - c":                   "((a - b) - c)",
+		"a * b % c / d":               "(((a * b) % c) / d)",
+		"-a * b":                      "((- a) * b)",
+		"- -a":                        "(- (- a))",
+		"-5 * 2":                      "(-5 * 2)",
+		"a - -1":                      "(a - -1)",
+		"+a":                          "(+ a)",
+		"(a + b) * c":                 "((a + b) * c)",
+		"a + b = c * d":               "((a + b) = (c * d))",
+		"a != b":                      "(a <> b)",
+		"a = b and c <> d or e":       "(((a = b) AND (c <> d)) OR e)",
+		"a or b or c":                 "((a OR b) OR c)",
+		"a or b and c":                "(a OR (b AND c))",
+		"not a = b":                   "(NOT (a = b))",
+		"not a and b":                 "((NOT a) AND b)",
+		"not not a":                   "(NOT (NOT a))",
+		"a = b is null":               "((a = b) IS NULL)",
+		"a is not null and b is null": "((a IS NOT NULL) AND (b IS NULL))",
+		"not a is null":               "(NOT (a IS NULL))",
+		"a <= 'x' or null":            "((a <= 'x') OR NULL)",
+	}
+	for expr, want := range tests {
+		st := mustParseOne(t, "select "+expr+" from t").(*Select)
+		if got := render(st.Items[0].Expr); got != want {
+			t.Errorf("%s parsed as %s, want %s", expr, got, want)
+		}
+	}
+}
+
+func TestWhere(t *testing.T) {
+	st := mustParseOne(t, "select a from t where a > 1 and b is null").(*Select)
+	if got := render(st.Where); got != "((a > 1) AND (b IS NULL))" {
+		t.Errorf("WHERE parsed as %s", got)
+	}
+	if st := mustParseOne(t, "select a from t").(*Select); st.Where != nil {
+		t.Errorf("no WHERE, but Where = %s", render(st.Where))
+	}
+}
+
+func TestExpressionErrors(t *testing.T) {
+	tests := []struct {
+		sql string
+		msg string
+		pos int
+	}{
+		{"select a < b < c from t", `syntax error at or near "<"`, 13},
+		{"select a + from t", `syntax error at or near "from"`, 11},
+		{"select (a from t", `syntax error at or near "from"`, 10},
+		{"select a is b from t", `syntax error at or near "b"`, 12},
+		{"select a from t where", "syntax error at end of input", 21},
+	}
+	for _, tt := range tests {
+		_, err := Parse(tt.sql)
+		var perr *sqlerr.Error
+		if !errors.As(err, &perr) || perr.Msg != tt.msg || perr.Pos != tt.pos {
+			t.Errorf("Parse(%q): err = %v at %v, want %q at %d", tt.sql, err, perr, tt.msg, tt.pos)
+		}
+	}
+}
+
+func TestDepthLimit(t *testing.T) {
+	deep := func(open, close string, n int) string {
+		return "select " + strings.Repeat(open, n) + "1" + strings.Repeat(close, n) + " from t"
+	}
+	tooDeep := []string{
+		deep("(", ")", maxDepth+1),
+		deep("- ", "", maxDepth+1),
+		deep("not ", "", maxDepth+1),
+		"select 1" + strings.Repeat(" + 1", maxDepth+1) + " from t",
+		"select 1" + strings.Repeat(" is null", maxDepth+1) + " from t",
+	}
+	for _, sql := range tooDeep {
+		_, err := Parse(sql)
+		var perr *sqlerr.Error
+		if !errors.As(err, &perr) || perr.Code != sqlerr.StatementTooComplex {
+			t.Errorf("%.40s…: err = %v, want stack depth limit exceeded", sql, err)
+		}
+	}
+	for _, sql := range []string{deep("(", ")", maxDepth/2), "select 1" + strings.Repeat(" + 1", maxDepth/2) + " from t"} {
+		if _, err := Parse(sql); err != nil {
+			t.Errorf("%.40s…: %v", sql, err)
+		}
+	}
+}
+
+func TestExplain(t *testing.T) {
+	st, ok := mustParseOne(t, "explain select a from t where a > 1").(*Explain)
+	if !ok {
+		t.Fatal("not an *Explain")
+	}
+	if sel, ok := st.Stmt.(*Select); !ok || sel.Where == nil || st.Pos != 8 {
+		t.Errorf("explained statement = %#v at %d", st.Stmt, st.Pos)
+	}
+	if _, ok := mustParseOne(t, "explain insert into t values (1)").(*Explain).Stmt.(*Insert); !ok {
+		t.Error("EXPLAIN INSERT does not parse to an Insert inside")
+	}
+	for _, bad := range []string{"explain", "explain explain select a from t", "explain analyze select a from t"} {
+		if _, err := Parse(bad); err == nil {
+			t.Errorf("Parse(%q): no error", bad)
+		}
+	}
+}
+
+func TestQuoteIdent(t *testing.T) {
+	tests := map[string]string{
+		"users":   "users",
+		"a_1":     "a_1",
+		"_x":      "_x",
+		"Name":    `"Name"`,
+		"select":  `"select"`,
+		"1abc":    `"1abc"`,
+		"a b":     `"a b"`,
+		`say"hi"`: `"say""hi"""`,
+		"ünï":     `"ünï"`,
+		"":        `""`,
+	}
+	for name, want := range tests {
+		if got := QuoteIdent(name); got != want {
+			t.Errorf("QuoteIdent(%q) = %s, want %s", name, got, want)
+		}
+	}
+}

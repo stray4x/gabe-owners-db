@@ -199,3 +199,120 @@ func TestCorruptTableIsXX001(t *testing.T) {
 	_, err = e.Exec("select * from t")
 	expectCode(t, err, sqlerr.DataCorrupted)
 }
+
+func TestWhere(t *testing.T) {
+	e := newEngine(t, vfs.NewMem())
+	defer e.Close()
+	mustExec(t, e, `
+		create table users (id int not null, name text, score float);
+		insert into users values (1, 'Ann', 9.5), (2, 'Bob', null), (3, null, 2), (4, 'Dee', 7);
+		insert into users values (2 + 3, 'Eve', 1.5 * 2);
+	`)
+	tests := []struct {
+		sql  string
+		want string
+	}{
+		{"select name from users where score > 5", "name\nAnn\nDee"},
+		{"select id from users where name is null", "id\n3"},
+		{"select id from users where id % 2 = 0 and score is not null", "id\n4"},
+		{"select id from users where score < 5 or score is null", "id\n2\n3\n5"},
+		{"select id from users where not (score > 5)", "id\n3\n5"},
+		{"select id from users where id = '3'", "id\n3"},
+		{"select id from users where null", "id"},
+		{"select id, id * 10 + 1 as x, score / 2 from users where id <= 2", "id|x|?column?\n1|11|4.75\n2|21|NULL"},
+		{"select id from users where id = 5 and score = 3", "id\n5"},
+		{"select -id, id - -1 from users where id = 1", "?column?|?column?\n-1|2"},
+	}
+	for _, tt := range tests {
+		if got := query(t, e, tt.sql); got != tt.want {
+			t.Errorf("%s\n got:\n%s\nwant:\n%s", tt.sql, got, tt.want)
+		}
+	}
+}
+
+func TestRuntimeErrors(t *testing.T) {
+	e := newEngine(t, vfs.NewMem())
+	defer e.Close()
+	mustExec(t, e, "create table t (a int); insert into t values (0), (9223372036854775807)")
+	tests := []struct {
+		sql  string
+		code sqlerr.Code
+	}{
+		{"select 1 / a from t", sqlerr.DivisionByZero},
+		{"select a + 1 from t where a > 0", sqlerr.NumericValueOutOfRange},
+		{"insert into t values (1 / 0)", sqlerr.DivisionByZero},
+		{"select a from t where a", sqlerr.DatatypeMismatch},
+	}
+	for _, tt := range tests {
+		_, err := e.Exec(tt.sql)
+		expectCode(t, err, tt.code)
+	}
+	if got := query(t, e, "select a from t"); got != "a\n0\n9223372036854775807" {
+		t.Errorf("a failed INSERT changed the table:\n%s", got)
+	}
+}
+
+func TestTypeConversions(t *testing.T) {
+	e := newEngine(t, vfs.NewMem())
+	defer e.Close()
+	mustExec(t, e, `
+		create table m (n int, s text, b bool);
+		insert into m values (2.5, 42, 'yes'), (-2.5, 1.5, 'of'), (0.4999, true, 'TR');
+	`)
+	if got := query(t, e, "select * from m"); got != "n|s|b\n3|42|t\n-3|1.5|f\n0|true|t" {
+		t.Errorf("rows:\n%s", got)
+	}
+	_, err := e.Exec("insert into m (n) values (9.3e18)")
+	expectCode(t, err, sqlerr.NumericValueOutOfRange)
+	_, err = e.Exec("insert into m (b) values ('o')")
+	expectCode(t, err, sqlerr.InvalidTextRepresentation)
+}
+
+func TestInAndLike(t *testing.T) {
+	e := newEngine(t, vfs.NewMem())
+	defer e.Close()
+	mustExec(t, e, `
+		create table users (id int, name text);
+		insert into users values (1, 'Ann'), (2, 'Bob'), (3, 'Anna'), (4, null), (5, '50%');
+	`)
+	tests := []struct {
+		sql  string
+		want string
+	}{
+		{"select id from users where id in (1, 3, 99)", "id\n1\n3"},
+		{"select id from users where id not in (1, 3)", "id\n2\n4\n5"},
+		{"select id from users where id not in (1, null)", "id"},
+		{"select id from users where id in ('2', 4.0)", "id\n2\n4"},
+		{"select name from users where name like 'Ann%'", "name\nAnn\nAnna"},
+		{"select name from users where name like '_nn_'", "name\nAnna"},
+		{"select name from users where name not like 'A%'", "name\nBob\n50%"},
+		{"select name from users where name like '%\\%'", "name\n50%"},
+	}
+	for _, tt := range tests {
+		if got := query(t, e, tt.sql); got != tt.want {
+			t.Errorf("%s\n got:\n%s\nwant:\n%s", tt.sql, got, tt.want)
+		}
+	}
+}
+
+func TestExplain(t *testing.T) {
+	e := newEngine(t, vfs.NewMem())
+	defer e.Close()
+	mustExec(t, e, "create table users (id int, name text, score float); insert into users values (1, 'Ann', 9.5)")
+	res := mustExec(t, e, "explain select name, id from users where score > 5 and name like 'A%'")[0]
+	if res.Tag != "EXPLAIN" || len(res.Columns) != 1 || res.Columns[0].Name != "QUERY PLAN" {
+		t.Errorf("result = tag %q, columns %+v", res.Tag, res.Columns)
+	}
+	want := "QUERY PLAN\n" +
+		"Project (name, id)\n" +
+		"  -> Filter ((score > 5) AND (name LIKE 'A%'))\n" +
+		"       -> SeqScan users"
+	if got := query(t, e, "explain select name, id from users where score > 5 and name like 'A%'"); got != want {
+		t.Errorf("EXPLAIN:\n%s\nwant:\n%s", got, want)
+	}
+	if got := query(t, e, "explain select * from users"); got != "QUERY PLAN\nProject (id, name, score)\n  -> SeqScan users" {
+		t.Errorf("EXPLAIN without WHERE:\n%s", got)
+	}
+	_, err := e.Exec("explain insert into users values (2)")
+	expectCode(t, err, sqlerr.FeatureNotSupported)
+}

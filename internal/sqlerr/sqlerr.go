@@ -11,7 +11,10 @@ type Code string
 
 // The codes used so far.
 const (
+	FeatureNotSupported       Code = "0A000"
 	NumericValueOutOfRange    Code = "22003"
+	DivisionByZero            Code = "22012"
+	InvalidEscapeSequence     Code = "22025"
 	InvalidTextRepresentation Code = "22P02"
 	NotNullViolation          Code = "23502"
 	SyntaxError               Code = "42601"
@@ -20,10 +23,12 @@ const (
 	UndefinedColumn           Code = "42703"
 	UndefinedObject           Code = "42704"
 	DatatypeMismatch          Code = "42804"
+	UndefinedFunction         Code = "42883"
 	UndefinedTable            Code = "42P01"
 	DuplicateTable            Code = "42P07"
 	InvalidTableDefinition    Code = "42P16"
 	ProgramLimitExceeded      Code = "54000"
+	StatementTooComplex       Code = "54001"
 	InternalError             Code = "XX000"
 	DataCorrupted             Code = "XX001"
 )

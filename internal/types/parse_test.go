@@ -1,6 +1,7 @@
 package types
 
 import (
+	"errors"
 	"math"
 	"testing"
 )
@@ -68,6 +69,54 @@ func TestParseReadsWhatStringPrints(t *testing.T) {
 		got, err := Parse(v.Type(), v.String())
 		if err != nil || Compare(got, v) != 0 {
 			t.Errorf("Parse(%s, %q) = %v, %v; want %v", v.Type(), v.String(), got, err, v)
+		}
+	}
+}
+
+func TestParseLikePostgres(t *testing.T) {
+	valid := []struct {
+		typ  Type
+		in   string
+		want string
+	}{
+		{Float, "0x1p-2", "0.25"},
+		{Float, "4.9e-324", "5e-324"},
+		{Float, " -inf ", "-Infinity"},
+		{Float, "0e-400", "0"},
+		{Bool, "tr", "t"},
+		{Bool, "FA", "f"},
+		{Bool, "y", "t"},
+		{Bool, "n", "f"},
+		{Bool, "of", "f"},
+		{Bool, "on", "t"},
+		{Bool, " 1 ", "t"},
+	}
+	for _, tt := range valid {
+		v, err := Parse(tt.typ, tt.in)
+		if err != nil || v.String() != tt.want {
+			t.Errorf("Parse(%s, %q) = %v, %v; want %s", tt.typ, tt.in, v, err, tt.want)
+		}
+	}
+	invalid := []struct {
+		typ  Type
+		in   string
+		kind error
+	}{
+		{Float, "1_000", ErrInvalidSyntax},
+		{Float, "1e-400", ErrOutOfRange},
+		{Float, "1e400", ErrOutOfRange},
+		{Float, "0x1p-2000", ErrOutOfRange},
+		{Int, "9223372036854775808", ErrOutOfRange},
+		{Int, "1_000", ErrInvalidSyntax},
+		{Int, "abc", ErrInvalidSyntax},
+		{Bool, "o", ErrInvalidSyntax},
+		{Bool, "", ErrInvalidSyntax},
+		{Bool, "truee", ErrInvalidSyntax},
+		{Bool, "10", ErrInvalidSyntax},
+	}
+	for _, tt := range invalid {
+		if _, err := Parse(tt.typ, tt.in); !errors.Is(err, tt.kind) {
+			t.Errorf("Parse(%s, %q): err = %v, want %v", tt.typ, tt.in, err, tt.kind)
 		}
 	}
 }

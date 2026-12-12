@@ -40,8 +40,8 @@ gabe-owners-db/
 │   ├── catalog/           control file, catalog tables, creating and finding tables, init
 │   ├── engine/            runs SQL text: parse, analyze, plan, execute; results with command tags
 │   ├── query/
-│   │   ├── analyzer/      checks a parsed statement against the catalog, resolves names and types
-│   │   ├── executor/      Volcano operators (SeqScan, Project) and expression evaluation
+│   │   ├── analyzer/      checks a parsed statement against the catalog, resolves names and types; prints expressions back as SQL
+│   │   ├── executor/      Volcano operators (SeqScan, Filter, Project), expression evaluation, EXPLAIN output
 │   │   ├── parser/        SQL text to AST: lexer and recursive-descent parser
 │   │   └── planner/       analyzed query to a tree of operators
 │   ├── repl/              interactive shell: splits input at ";", prints results and errors like psql

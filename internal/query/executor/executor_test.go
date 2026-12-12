@@ -130,3 +130,27 @@ func TestEvalBadIndex(t *testing.T) {
 		t.Error("Eval of a column past the row: no error")
 	}
 }
+
+func TestExplain(t *testing.T) {
+	table := &catalog.Table{Name: "users"}
+	score := &analyzer.ColumnExpr{Index: 2, Name: "score", T: types.Float}
+	plan := &Project{
+		Child: &Filter{
+			Child: &SeqScan{Table: table},
+			Cond:  &analyzer.BinaryExpr{Op: ">", Left: score, Right: &analyzer.ConstExpr{Value: types.NewFloat(5)}, T: types.Bool},
+		},
+		Exprs: []analyzer.Expr{
+			&analyzer.ColumnExpr{Index: 1, Name: "name", T: types.Text},
+			&analyzer.BinaryExpr{Op: "*", Left: score, Right: &analyzer.ConstExpr{Value: types.NewFloat(2)}, T: types.Float},
+			&analyzer.ColumnExpr{Index: 0, Name: "id", T: types.Int},
+			&analyzer.ConstExpr{Value: types.NewInt(1)},
+		},
+		Names: []string{"name", "double", "Id", "?column?"},
+	}
+	want := "Project (name, (score * 2) AS double, id AS \"Id\", 1)\n" +
+		"  -> Filter (score > 5)\n" +
+		"       -> SeqScan users"
+	if got := strings.Join(Explain(plan), "\n"); got != want {
+		t.Errorf("plan:\n%s\nwant:\n%s", got, want)
+	}
+}

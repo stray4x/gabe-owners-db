@@ -2,10 +2,11 @@ package executor
 
 import "github.com/stray4x/gabe-owners-db/internal/query/analyzer"
 
-// Project computes the output columns, one expression each, from every row of its child.
+// Project computes the output columns, one expression each, from every row of its child; Names are for EXPLAIN.
 type Project struct {
 	Child Operator
 	Exprs []analyzer.Expr
+	Names []string
 }
 
 func (p *Project) Open() error { return p.Child.Open() }

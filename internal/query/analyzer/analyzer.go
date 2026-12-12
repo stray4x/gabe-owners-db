@@ -24,6 +24,16 @@ func Analyze(cat Catalog, st parser.Statement) (Statement, error) {
 		return analyzeInsert(cat, st)
 	case *parser.Select:
 		return analyzeSelect(cat, st)
+	case *parser.Explain:
+		inner, ok := st.Stmt.(*parser.Select)
+		if !ok {
+			return nil, sqlerr.New(sqlerr.FeatureNotSupported, st.Pos, "EXPLAIN is supported only for SELECT")
+		}
+		query, err := analyzeSelect(cat, inner)
+		if err != nil {
+			return nil, err
+		}
+		return &Explain{Query: query.(*Select)}, nil
 	}
 	return nil, sqlerr.New(sqlerr.InternalError, sqlerr.NoPos, "analyzer: unsupported statement %T", st)
 }
@@ -71,12 +81,12 @@ func analyzeInsert(cat Catalog, st *parser.Insert) (Statement, error) {
 
 	out := &Insert{Table: table}
 	for _, exprs := range st.Rows {
-		row := make([]types.Value, len(live))
+		row := make([]Expr, len(live))
 		for i, col := range live {
-			row[i] = defaultValue(col)
+			row[i] = &ConstExpr{Value: defaultValue(col), Pos: sqlerr.NoPos}
 		}
 		for i, e := range exprs {
-			v, err := coerce(e, live[target[i]])
+			v, err := assignExpr(e, live[target[i]])
 			if err != nil {
 				return nil, err
 			}
@@ -121,31 +131,32 @@ func targetColumns(table *catalog.Table, live []catalog.Column, st *parser.Inser
 	return target, nil
 }
 
-// coerce turns a VALUES expression into a value of the column's type, as PostgreSQL's assignment rules allow.
-func coerce(e parser.Expr, col catalog.Column) (types.Value, error) {
-	switch e := e.(type) {
-	case *parser.NullLiteral:
-		return types.Null(col.Type), nil
-	case *parser.Literal:
-		v := e.Value
-		switch {
-		case v.Type() == col.Type:
-			return v, nil
-		case v.Type() == types.Int && col.Type == types.Float:
-			return types.NewFloat(float64(v.Int())), nil
-		case v.Type() == types.Text:
-			parsed, err := types.Parse(col.Type, v.Text())
-			if err != nil {
-				return types.Value{}, sqlerr.New(sqlerr.InvalidTextRepresentation, e.Pos, "%v", err)
-			}
-			return parsed, nil
-		}
-		return types.Value{}, sqlerr.New(sqlerr.DatatypeMismatch, e.Pos,
-			"column %q is of type %s but expression is of type %s", col.Name, col.Type, v.Type())
-	case *parser.ColumnRef:
-		return types.Value{}, sqlerr.New(sqlerr.UndefinedColumn, e.Pos, "column %q does not exist", e.Name)
+// assignExpr analyzes a VALUES expression and makes it of the column's type, as PostgreSQL's assignment casts allow.
+func assignExpr(e parser.Expr, col catalog.Column) (Expr, error) {
+	v, err := analyzeExpr(e, nil)
+	if err != nil {
+		return nil, err
 	}
-	return types.Value{}, sqlerr.New(sqlerr.InternalError, e.Position(), "analyzer: unsupported expression %T", e)
+	if isUnknown(v) {
+		return resolveUnknown(v.(*ConstExpr), col.Type)
+	}
+	switch from := v.Type(); {
+	case from == col.Type:
+		return v, nil
+	case from == types.Int && col.Type == types.Float:
+		return toFloat(v), nil
+	case from == types.Float && col.Type == types.Int:
+		// A FLOAT literal is a numeric in PostgreSQL and rounds half away from zero; a float8 value rounds half to even.
+		rounding := types.HalfAwayFromZero
+		if readsFloatColumn(v) {
+			rounding = types.HalfToEven
+		}
+		return cast(v, types.Int, rounding)
+	case col.Type == types.Text:
+		return cast(v, types.Text, types.HalfAwayFromZero)
+	}
+	return nil, sqlerr.New(sqlerr.DatatypeMismatch, e.Position(),
+		"column %q is of type %s but expression is of type %s", col.Name, col.Type, v.Type())
 }
 
 func analyzeSelect(cat Catalog, st *parser.Select) (Statement, error) {
@@ -162,33 +173,33 @@ func analyzeSelect(cat Catalog, st *parser.Select) (Statement, error) {
 			}
 			continue
 		}
-		expr, name, err := resolve(item.Expr, live)
+		expr, err := analyzeExpr(item.Expr, live)
 		if err != nil {
 			return nil, err
 		}
-		if item.Alias != "" {
-			name = item.Alias
+		out.Output = append(out.Output, Output{Name: outputName(item), Expr: settle(expr)})
+	}
+	if st.Where != nil {
+		where, err := analyzeExpr(st.Where, live)
+		if err != nil {
+			return nil, err
 		}
-		out.Output = append(out.Output, Output{Name: name, Expr: expr})
+		if out.Where, err = boolArg(where, "WHERE", st.Where.Position()); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }
 
-// resolve turns an expression of a SELECT list into an Expr and the name its result column gets.
-func resolve(e parser.Expr, live []catalog.Column) (Expr, string, error) {
-	switch e := e.(type) {
-	case *parser.ColumnRef:
-		idx := findColumn(live, e.Name)
-		if idx < 0 {
-			return nil, "", sqlerr.New(sqlerr.UndefinedColumn, e.Pos, "column %q does not exist", e.Name)
-		}
-		return &ColumnExpr{Index: idx, Name: e.Name, T: live[idx].Type}, e.Name, nil
-	case *parser.Literal:
-		return &ConstExpr{Value: e.Value}, "?column?", nil
-	case *parser.NullLiteral:
-		return &ConstExpr{Value: types.Null(types.Text)}, "?column?", nil
+// outputName is the alias, the column name for a bare column, and "?column?" for anything else, as in PostgreSQL.
+func outputName(item parser.SelectItem) string {
+	if item.Alias != "" {
+		return item.Alias
 	}
-	return nil, "", sqlerr.New(sqlerr.InternalError, e.Position(), "analyzer: unsupported expression %T", e)
+	if ref, ok := item.Expr.(*parser.ColumnRef); ok {
+		return ref.Name
+	}
+	return "?column?"
 }
 
 func lookupTable(cat Catalog, name parser.Ident) (*catalog.Table, error) {
